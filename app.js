@@ -1,8 +1,16 @@
 /* 動動腦．每日一下 — 主程式（純前端，無需建置） */
 (() => {
 "use strict";
-const VERSION = "v12（12/3 23:10）";
-const MAX_LV = 30;
+const VERSION = "v13（12/3 23:15）";
+// 關卡上限會自動擴充：一開始 30 級；任何人（全家任一位、任一遊戲）破到「上限 − 5」級，就自動再加 20 級
+// 30 → 有人到 25 級就變 50 → 有人到 45 級就變 70 …最多 100 級
+const BASE_LV = 30, STEP_LV = 20, TOP_LV = 100;
+const maxLv = () => store.get("max_lv", BASE_LV);
+function updateCap(highest) {
+  let cap = BASE_LV;
+  while (highest >= cap - 5 && cap < TOP_LV) cap = Math.min(TOP_LV, cap + STEP_LV);
+  if (cap > maxLv()) { store.set("max_lv", cap); setTimeout(() => toast(`🎉 有人破到第 ${highest} 級！關卡擴充到 ${cap} 級`, 3500), 300); }
+}
 const CFG = window.BRAIN_CONFIG || {};
 const TZ = CFG.TIMEZONE || "Asia/Taipei";
 const app = document.getElementById("app");
@@ -59,7 +67,7 @@ const GAMES = {
 const DAILY_ORDER = ["read", "schulte", "find", "memory"];
 let player = store.get("player", null);
 const levels = () => store.get("levels_" + player, { read: 1, schulte: 1, find: 1, memory: 1 });
-function setLevel(g, lv) { const l = levels(); l[g] = clamp(lv, 1, MAX_LV); store.set("levels_" + player, l); }
+function setLevel(g, lv) { const l = levels(); l[g] = clamp(lv, 1, maxLv()); updateCap(Math.max(...Object.values(l))); store.set("levels_" + player, l); }
 
 const cloudOn = () => !!(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY);
 const sbHeaders = () => {
@@ -104,6 +112,7 @@ async function allRecords() {
         if (pr.ok) { const m = {}; (await pr.json()).forEach(x => m[x.player] = x.icon); store.set("cloud_icons", m); }
       } catch (e) {}
       store.set("cloud_cache", rows);
+      updateCap(rows.reduce((m, r) => Math.max(m, r.level || 0), 0));
       // 還沒上傳成功的成績也算進來，讓自己剛玩的分數馬上看得到
       return { rows: rows.concat(store.get("queue", [])), cloud: true };
     } catch (e) {}
@@ -244,7 +253,7 @@ function home() {
       <button class="btn ${doneAll ? "secondary" : "green"}" id="daily">${doneAll ? "看今天的成績" : ds.idx ? "▶ 繼續今日訓練" : "▶ 開始今日訓練"}</button>
     </div>
     <h2>🎮 自由練習</h2>
-    ${Object.entries(GAMES).map(([k, g]) => `<button class="game-tile" data-g="${k}"><span class="ico">${g.icon}</span><span><div class="t">${g.name}</div><div class="d">${g.desc}</div></span><span class="lv">第 ${lv[k]} 級<br><small>/ ${MAX_LV}</small></span></button>`).join("")}
+    ${Object.entries(GAMES).map(([k, g]) => `<button class="game-tile" data-g="${k}"><span class="ico">${g.icon}</span><span><div class="t">${g.name}</div><div class="d">${g.desc}</div></span><span class="lv">第 ${lv[k]} 級<br><small>/ ${maxLv()}</small></span></button>`).join("")}
   `, true, "home");
   app.querySelector("#daily").onclick = () => doneAll ? dailySummary() : runDaily();
   app.querySelectorAll("[data-g]").forEach(b => b.onclick = () => runGame(b.dataset.g, false, home));
@@ -290,7 +299,7 @@ function runGame(g, daily, next, onResult) {
     music.calm();
     saveRecord(g, res.score, lv, daily);
     let msg = "";
-    if (res.good && lv < MAX_LV) { setLevel(g, lv + 1); msg = "表現很好！下次會稍微難一點 💪"; }
+    if (res.good && lv < maxLv()) { setLevel(g, lv + 1); msg = "表現很好！下次會稍微難一點 💪"; }
     else if (res.score < 45 && lv > 1) { setLevel(g, lv - 1); msg = "下次會簡單一點，慢慢來 😊"; }
     if (onResult) onResult({ score: res.score });
     const stars = res.score >= 85 ? 3 : res.score >= 60 ? 2 : 1;
@@ -438,7 +447,7 @@ async function gameRead(lv, finish, quit, daily, forceKind) {
   }
   show(`<p class="center muted" style="margin-top:30vh">準備文章中…</p>`, false);
   const dayNo = Math.floor(Date.parse(today() + "T00:00:00Z") / 864e5);
-  const wantClassic = forceKind === "classic" || (daily && lv >= CLASSIC_LV && dayNo % 3 === 0);
+  const wantClassic = forceKind === "classic" || (daily && lv >= CLASSIC_LV && dayNo % (lv > 30 ? 2 : 3) === 0);
   const it = (wantClassic && await pickClassic()) || await pickNews(daily);
   if (!it) { show(`${header("read")}<div class="card">目前沒有文章，請稍後再試。</div><button class="btn" id="b">回首頁</button>`, false); app.querySelector("#b").onclick = home; return; }
   const hideArticle = lv >= 6;
@@ -496,15 +505,15 @@ async function gameRead(lv, finish, quit, daily, forceKind) {
 
 /* ---------- 遊戲 2：數字順序（舒爾特方格，1–30 級） ---------- */
 function gameSchulte(lv, finish, quit) {
-  const n = lv <= 3 ? 3 : lv <= 9 ? 4 : lv <= 17 ? 5 : 6, total = n * n;
+  const n = lv <= 3 ? 3 : lv <= 9 ? 4 : lv <= 17 ? 5 : lv <= 30 ? 6 : 7, total = n * n;
   const greyDone = lv <= 12;           // 13 級起點過的格子不變灰，要靠記憶
-  const perCell = Math.max(1.2, 2.3 - 0.035 * lv);
+  const perCell = Math.max(0.9, 2.3 - 0.035 * lv);
   const nums = shuffle(Array.from({ length: total }, (_, i) => i + 1));
   let next = 1, wrong = 0, t0 = Date.now(), timer;
   show(`${header("schulte")}
     <div class="hud"><span>請點：<b id="nx" style="font-size:32px;color:var(--primary)">1</b></span><span>⏱ <b id="tm">0</b> 秒</span></div>
     <p class="muted center">從 1 點到 ${total}${greyDone ? "" : "（點過的不會變灰，要記住喔）"}</p>
-    <div class="grid" style="grid-template-columns:repeat(${n},1fr)">${nums.map(v => `<button class="cell" data-v="${v}" style="font-size:${n >= 6 ? 26 : n >= 5 ? 30 : 38}px;font-weight:800">${v}</button>`).join("")}</div>`, false);
+    <div class="grid" style="grid-template-columns:repeat(${n},1fr)">${nums.map(v => `<button class="cell" data-v="${v}" style="font-size:${n >= 7 ? 22 : n >= 6 ? 26 : n >= 5 ? 30 : 38}px;font-weight:800">${v}</button>`).join("")}</div>`, false);
   bindQuit(quit);
   music.start();
   timer = setInterval(() => { const e = app.querySelector("#tm"); if (e) e.textContent = Math.floor((Date.now() - t0) / 1000); }, 500);
@@ -530,7 +539,7 @@ const EASY = ["🍎", "🚗", "🐶", "⭐", "🌸", "🍌", "🐟", "🎈", "�
 const SIMILAR = [["🍎", "🍅", "🍒"], ["🐱", "🐯", "🦁"], ["🚗", "🚙", "🚕"], ["🌸", "🌺", "🌼"], ["🐟", "🐠", "🐡"], ["🍋", "🍌", "🌽"]];
 const CHARS = [["日", "目", "曰"], ["大", "太", "犬"], ["未", "末", "朱"], ["己", "已", "巳"], ["人", "入", "八"], ["土", "士", "王"], ["天", "夫", "失"], ["戊", "戌", "戍"], ["休", "体", "伏"], ["免", "兔", "勉"]];
 function gameFind(lv, finish, quit) {
-  const n = lv <= 4 ? 4 : lv <= 12 ? 5 : 6;
+  const n = lv <= 4 ? 4 : lv <= 12 ? 5 : lv <= 30 ? 6 : 7;
   const k = Math.min(n + 2, 3 + Math.floor((lv - 1) / 4));
   const DURATION = 60;
   const expect = clamp(k * 3, 9, 24);
@@ -542,7 +551,7 @@ function gameFind(lv, finish, quit) {
     else if (lv <= 14) { const g = shuffle(SIMILAR)[0]; target = g[0]; pool = g.slice(1).concat(lv <= 10 ? shuffle(EASY).slice(0, 3) : []); }
     else {
       const gs = shuffle(CHARS), g = gs[0]; target = shuffle(g)[0];
-      pool = g.filter(x => x !== target).concat(lv >= 23 ? gs[1] : []); // 23 級起混入另一組相似字
+      pool = g.filter(x => x !== target).concat(lv >= 23 ? gs[1] : [], lv >= 38 ? gs[2] : []); // 23 級起混入第二組、38 級起混入第三組相似字
     }
     const cells = Array(n * n).fill(null).map((_, i) => i < k ? target : pool[Math.floor(Math.random() * pool.length)]);
     return { target, cells: shuffle(cells), remain: k };
@@ -554,7 +563,7 @@ function gameFind(lv, finish, quit) {
       <div class="hud"><span>找到 <b>${found}</b> 個</span><span>⏱ 剩 <b id="tm">${left}</b> 秒</span></div>
       <div class="bar"><i id="bar" style="width:${100 * left / DURATION}%"></i></div>
       <div class="card target-box">請找出全部的 <span class="big" style="${isChar ? "font-family:serif" : ""}">${r.target}</span>（共 ${k} 個）</div>
-      <div class="grid" style="grid-template-columns:repeat(${n},1fr)">${r.cells.map((v, i) => `<button class="cell" data-i="${i}" style="font-size:${n >= 6 ? 30 : 36}px;${isChar ? "font-family:serif;font-weight:700" : ""}">${v}</button>`).join("")}</div>`, false);
+      <div class="grid" style="grid-template-columns:repeat(${n},1fr)">${r.cells.map((v, i) => `<button class="cell" data-i="${i}" style="font-size:${n >= 7 ? 26 : n >= 6 ? 30 : 36}px;${isChar ? "font-family:serif;font-weight:700" : ""}">${v}</button>`).join("")}</div>`, false);
     bindQuit(() => { clearInterval(timer); quit(); });
     cleanup = () => clearInterval(timer);
     app.querySelectorAll(".cell").forEach(c => c.onclick = () => {
@@ -583,12 +592,12 @@ function gameFind(lv, finish, quit) {
 /* ---------- 遊戲 4：記憶翻牌（1–30 級） ---------- */
 const MEM_ICONS = ["🍎", "🐶", "🌸", "🚗", "⭐", "🍌", "🐟", "🎈", "🔔", "🍉", "🐢", "🏠", "⚽", "🎁", "🌙", "☂️", "🍇", "🐰", "🌻", "🚲", "☕", "🎵", "🍊", "🐼"];
 function gameMemory(lv, finish, quit) {
-  const pairs = Math.min(18, 3 + Math.floor((lv - 1) * 15 / 29));
-  const cols = pairs <= 3 ? 3 : pairs <= 10 ? 4 : pairs <= 15 ? 5 : 6;
+  const pairs = lv <= 30 ? Math.min(18, 3 + Math.floor((lv - 1) * 15 / 29)) : Math.min(24, 18 + Math.floor((lv - 30) / 3));
+  const cols = pairs <= 3 ? 3 : pairs <= 10 ? 4 : pairs <= 15 ? 5 : pairs <= 18 ? 6 : 7;
   const preview = Math.max(0, 3500 - lv * 130);
   const deck = shuffle(shuffle(MEM_ICONS).slice(0, pairs).flatMap(x => [x, x]));
   let open = [], matched = 0, moves = 0, lock = true;
-  const fs = cols >= 6 ? 28 : cols >= 5 ? 32 : 40;
+  const fs = cols >= 7 ? 24 : cols >= 6 ? 28 : cols >= 5 ? 32 : 40;
   show(`${header("memory")}
     <div class="hud"><span>配對 <b id="mt">0</b> / ${pairs}</span><span>翻了 <b id="mv">0</b> 次</span></div>
     <p class="center muted" id="tip">${preview ? "先記住每張牌的位置…" : "翻開兩張一樣的牌"}</p>
@@ -686,7 +695,7 @@ function settings() {
       <div class="row"><button class="speak" id="mcalm">▶ 試聽輕柔</button><button class="speak" id="mgame">▶ 試聽輕快</button></div>
       <p class="muted" style="font-size:0.75rem">聽不到的話，請確認手機沒有開靜音、音量有調大</p></div>
     <div class="card"><h3>🔔 按鈕與答題音效</h3><div class="row"><button class="btn small ${sfxOn() ? "green" : "secondary"}" data-s="1">開</button><button class="btn small ${sfxOn() ? "secondary" : "green"}" data-s="0">關</button></div></div>
-    <div class="card"><h3>遊戲等級</h3>${Object.entries(GAMES).map(([k, g]) => `<p>${g.icon} ${g.name}：第 ${lv[k]} 級</p>`).join("")}<p class="muted">等級會依表現自動調整（1–${MAX_LV} 級）</p></div>
+    <div class="card"><h3>遊戲等級</h3>${Object.entries(GAMES).map(([k, g]) => `<p>${g.icon} ${g.name}：第 ${lv[k]} 級</p>`).join("")}<p class="muted">等級會依表現自動調整（目前 1–${maxLv()} 級；有人破到 ${maxLv() - 5} 級會自動再加 ${STEP_LV} 級）</p></div>
     <p class="muted center">${cloudOn() ? "☁️ 雲端排行榜：已連線" : "📱 成績只存在這支手機"}</p>
     <div class="card" style="text-align:center">
       <h3>ℹ️ 關於「動動腦．每日一下」</h3>
@@ -719,5 +728,7 @@ if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(r => r.update()).catch(() => {}));
 }
 flushQueue();
+if (player) updateCap(Math.max(...Object.values(levels())));
 home();
+if (cloudOn()) allRecords().then(() => { if (!nav.hidden && app.querySelector(".game-tile")) home(); }).catch(() => {});
 })();

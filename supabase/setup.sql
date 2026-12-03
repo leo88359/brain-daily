@@ -14,7 +14,7 @@ create table if not exists public.scores (
 );
 alter table public.scores add column if not exists icon text;
 alter table public.scores drop constraint if exists scores_level_check;
-alter table public.scores add constraint scores_level_check check (level between 0 and 30);
+alter table public.scores add constraint scores_level_check check (level between 0 and 100);
 
 create index if not exists scores_played_on_idx on public.scores (played_on desc);
 create index if not exists scores_player_idx    on public.scores (player);
