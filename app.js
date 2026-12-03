@@ -1,7 +1,7 @@
 /* 動動腦．每日一下 — 主程式（純前端，無需建置） */
 (() => {
 "use strict";
-const VERSION = "v6（12/3 22:08）";
+const VERSION = "v7（12/3 22:15）";
 const CFG = window.BRAIN_CONFIG || {};
 const TZ = CFG.TIMEZONE || "Asia/Taipei";
 const app = document.getElementById("app");
@@ -48,7 +48,7 @@ function stopSpeak() { try { speechSynthesis.cancel(); } catch (e) {} }
 
 /* ---------- 玩家與資料 ---------- */
 const GAMES = {
-  read:    { name: "時事閱讀", icon: "📰", desc: "讀一則新消息，回答小問題" },
+  read:    { name: "每日閱讀", icon: "📰", desc: "讀一篇時事或好文，回答小問題" },
   schulte: { name: "數字順序", icon: "🔢", desc: "從 1 開始依序點下去" },
   find:    { name: "找目標",   icon: "🔍", desc: "把一樣的圖案全部找出來" },
   memory:  { name: "記憶翻牌", icon: "🃏", desc: "翻開兩張一樣的牌" }
@@ -296,7 +296,7 @@ async function gameRead(lv, finish, quit, daily) {
   const txt = `${it.title}。${it.body}`;
   const articleHTML = `<div class="card"><span class="tag">${esc(it.category || "生活")}</span>${it.date ? ` <span class="muted">${zhDate(it.date)}</span>` : ""}
       <h2>${esc(it.title)}</h2><button class="speak" id="say">🔊 唸給我聽</button>
-      <p class="article">${esc(it.body)}</p>${it.source ? `<p class="muted">資料來源：${esc(it.source)}</p>` : ""}</div>`;
+      <p class="article">${esc(it.body)}</p>${it.source ? `<p class="muted">出處：${esc(it.source)}${it.url && /^https:\/\//.test(it.url) ? `　<a href="${esc(it.url)}" target="_blank" rel="noopener">看原文</a>` : ""}</p>` : ""}</div>`;
   show(`${header("read")}${articleHTML}
     <p class="center muted">${hideArticle ? "讀完後會把文章收起來，考考您記得多少" : "讀完後回答小問題，文章會留在上面"}</p>
     <button class="btn green" id="ok">我讀完了，開始回答</button>`, false);
