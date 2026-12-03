@@ -1,7 +1,7 @@
 /* 動動腦．每日一下 — 主程式（純前端，無需建置） */
 (() => {
 "use strict";
-const VERSION = "v11（12/3 23:00）";
+const VERSION = "v12（12/3 23:10）";
 const MAX_LV = 30;
 const CFG = window.BRAIN_CONFIG || {};
 const TZ = CFG.TIMEZONE || "Asia/Taipei";
@@ -26,6 +26,7 @@ function toast(msg, ms = 1800) { const t = document.createElement("div"); t.clas
 /* ---------- 音效與語音 ---------- */
 let actx;
 function beep(ok) {
+  if (!store.get("sfx", true)) return;
   try {
     actx = actx || new (window.AudioContext || window.webkitAudioContext)();
     const o = actx.createOscillator(), g = actx.createGain();
@@ -153,7 +154,7 @@ let cleanup = null;
 function show(html, navOn = true, active = "") {
   if (cleanup) { cleanup(); cleanup = null; }
   stopSpeak();
-  if (navOn) music.stop();
+  if (navOn) music.calm();
   app.innerHTML = html;
   nav.hidden = !navOn;
   nav.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.go === active));
@@ -161,7 +162,7 @@ function show(html, navOn = true, active = "") {
 }
 nav.addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; ({ home: home, board: board, settings: settings })[b.dataset.go](); });
 
-function applyFont() { document.body.style.fontSize = store.get("font", 22) + "px"; }
+function applyFont() { document.documentElement.style.fontSize = store.get("font", 22) + "px"; }
 
 /* ---------- 選名字 ---------- */
 /* ---------- 頭像 ---------- */
@@ -286,7 +287,7 @@ function dailySummary(fresh) {
 function runGame(g, daily, next, onResult) {
   const lv = levels()[g];
   const finish = res => {
-    music.stop();
+    music.calm();
     saveRecord(g, res.score, lv, daily);
     let msg = "";
     if (res.good && lv < MAX_LV) { setLevel(g, lv + 1); msg = "表現很好！下次會稍微難一點 💪"; }
@@ -310,18 +311,18 @@ const header = (g, quit) => `<div class="topbar"><button class="back" id="quit">
 const bindQuit = quit => { const q = app.querySelector("#quit"); if (q) q.onclick = () => { if (confirmQuit()) quit(); }; };
 function confirmQuit() { return true; }
 
-/* ---------- 背景音樂（程式即時合成的輕快節奏，沒有版權問題） ---------- */
+/* ---------- 背景音樂（程式即時合成，沒有版權問題） ----------
+   calm：一般頁面，慢板、柔和；game：遊戲中，輕快有節奏 */
 const music = (() => {
-  let ctx, timer, step = 0, nextT = 0, gain, noiseBuf;
-  const BPM = 132, S16 = 60 / BPM / 4;            // 十六分音符長度
-  // 和弦進行 C → G → Am → F（輕快流行樂常用）
-  const CHORDS = [[261.6, 329.6, 392.0], [196.0, 246.9, 293.7], [220.0, 261.6, 329.6], [174.6, 220.0, 261.6]];
+  let ctx, timer, step = 0, nextT = 0, gain, noiseBuf, playing = null, want = "calm", unlocked = false;
+  const CHORDS = [[261.6, 329.6, 392.0], [196.0, 246.9, 293.7], [220.0, 261.6, 329.6], [174.6, 220.0, 261.6]]; // C G Am F
   const ROOTS = [130.8, 98.0, 110.0, 87.3];
-  const ARP = [0, 1, 2, 1, 0, 2, 1, 2];             // 琶音順序
-  function tone(f, t, dur, vol, type) {
+  const ARP = [0, 1, 2, 1, 0, 2, 1, 2];
+  const vol = () => store.get("music_vol", 0.6) * (playing === "calm" ? 0.7 : 1);
+  function tone(f, t, dur, v, type, attack = 0.01) {
     const o = ctx.createOscillator(), g = ctx.createGain();
     o.type = type; o.frequency.value = f;
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + attack); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     o.connect(g); g.connect(gain); o.start(t); o.stop(t + dur + 0.05);
   }
   function kick(t) {
@@ -330,44 +331,81 @@ const music = (() => {
     g.gain.setValueAtTime(0.5, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
     o.connect(g); g.connect(gain); o.start(t); o.stop(t + 0.2);
   }
-  function hat(t, vol) {
+  function hat(t, v) {
     if (!noiseBuf) { noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 0.05, ctx.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
     const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
     s.buffer = noiseBuf; f.type = "highpass"; f.frequency.value = 7000;
-    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
+    g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
     s.connect(f); f.connect(g); g.connect(gain); s.start(t);
   }
-  function tick() {
+  function tickGame() {
+    const S = 60 / 132 / 4; // 132 拍的十六分音符
     while (nextT < ctx.currentTime + 0.2) {
       const bar = Math.floor(step / 16) % 4, pos = step % 16, ch = CHORDS[bar];
-      if (pos % 4 === 0) kick(nextT);                                  // 每拍一下大鼓
-      hat(nextT, pos % 2 ? 0.05 : 0.09);                               // 十六分音符踩鈸
-      if (pos % 2 === 0) tone(ROOTS[bar] * (pos % 4 === 2 ? 2 : 1), nextT, S16 * 1.8, 0.16, "square"); // 跳躍的低音
-      if (pos % 2 === 0) tone(ch[ARP[(pos / 2) % 8]] * 2, nextT, S16 * 1.5, 0.07, "square");          // 琶音主旋律
-      if (pos === 0 || pos === 10) tone(ch[2] * 2, nextT, S16 * 3, 0.06, "triangle");                // 點綴
-      nextT += S16; step++;
+      if (pos % 4 === 0) kick(nextT);
+      hat(nextT, pos % 2 ? 0.05 : 0.09);
+      if (pos % 2 === 0) tone(ROOTS[bar] * (pos % 4 === 2 ? 2 : 1), nextT, S * 1.8, 0.16, "square");
+      if (pos % 2 === 0) tone(ch[ARP[(pos / 2) % 8]] * 2, nextT, S * 1.5, 0.07, "square");
+      if (pos === 0 || pos === 10) tone(ch[2] * 2, nextT, S * 3, 0.06, "triangle");
+      nextT += S; step++;
     }
   }
+  function tickCalm() {
+    const S = 60 / 76 / 2; // 76 拍的八分音符，悠閒
+    while (nextT < ctx.currentTime + 0.3) {
+      const bar = Math.floor(step / 8) % 4, pos = step % 8, ch = CHORDS[bar];
+      if (pos === 0) { ch.forEach(f => tone(f, nextT, S * 8, 0.035, "sine", 0.4)); tone(ROOTS[bar], nextT, S * 8, 0.08, "sine", 0.3); } // 柔和和弦墊底
+      if (pos % 2 === 0 || Math.random() < 0.3) tone(ch[ARP[pos]] * 2, nextT, S * 2.5, 0.05, "sine", 0.03); // 輕輕的琶音
+      nextT += S; step++;
+    }
+  }
+  function begin(mode) {
+    try {
+      ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+      if (ctx.state === "suspended") ctx.resume();
+      halt();
+      playing = mode;
+      gain = ctx.createGain(); gain.gain.value = vol(); gain.connect(ctx.destination);
+      step = 0; nextT = ctx.currentTime + 0.1;
+      timer = setInterval(mode === "game" ? tickGame : tickCalm, 50);
+    } catch (e) {}
+  }
+  function halt() {
+    if (timer) { clearInterval(timer); timer = null; }
+    if (gain) { try { gain.gain.setTargetAtTime(0, ctx.currentTime, 0.15); const g = gain; setTimeout(() => g.disconnect(), 600); } catch (e) {} gain = null; }
+    playing = null;
+  }
+  function apply() { if (!store.get("music", true) || !unlocked) { halt(); return; } if (playing !== want) begin(want); }
+  // 瀏覽器規定要先點一下畫面才能出聲：第一次點擊時開始播放
+  document.addEventListener("pointerdown", () => { if (!unlocked) { unlocked = true; apply(); } }, true);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) halt(); else apply(); });
   return {
     on: () => store.get("music", true),
-    start() {
-      if (!this.on()) return;
-      try {
-        ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
-        if (ctx.state === "suspended") ctx.resume();
-        if (timer) return;
-        gain = ctx.createGain(); gain.gain.value = store.get("music_vol", 0.6); gain.connect(ctx.destination);
-        step = 0; nextT = ctx.currentTime + 0.1; timer = setInterval(tick, 50);
-      } catch (e) {}
-    },
-    // 朗讀時把音樂調小聲，唸完再調回來
-    duck(on) { if (gain && ctx) try { gain.gain.setTargetAtTime(on ? 0.15 : store.get("music_vol", 0.6), ctx.currentTime, 0.15); } catch (e) {} },
-    stop() {
-      if (timer) { clearInterval(timer); timer = null; }
-      if (gain) { try { gain.gain.setTargetAtTime(0, ctx.currentTime, 0.1); const g = gain; setTimeout(() => g.disconnect(), 500); } catch (e) {} gain = null; }
-    }
+    calm() { want = "calm"; apply(); },
+    game() { want = "game"; apply(); },
+    refresh() { halt(); apply(); },
+    duck(on) { if (gain && ctx) try { gain.gain.setTargetAtTime(on ? 0.1 : vol(), ctx.currentTime, 0.15); } catch (e) {} },
+    preview(mode) { unlocked = true; begin(mode); setTimeout(apply, 5000); },
+    // 相容舊呼叫
+    start() { this.game(); },
+    stop() { this.calm(); }
   };
 })();
+
+/* ---------- 按鈕音效（每個按鈕點下去都會「叮」一聲，可在設定關閉） ---------- */
+const sfxOn = () => store.get("sfx", true);
+let sctx;
+function clickSound() {
+  if (!sfxOn()) return;
+  try {
+    sctx = sctx || new (window.AudioContext || window.webkitAudioContext)();
+    const t = sctx.currentTime, o = sctx.createOscillator(), g = sctx.createGain();
+    o.type = "sine"; o.frequency.setValueAtTime(880, t); o.frequency.exponentialRampToValueAtTime(1320, t + 0.05);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.18, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+    o.connect(g); g.connect(sctx.destination); o.start(t); o.stop(t + 0.15);
+  } catch (e) {}
+}
+document.addEventListener("click", e => { if (e.target.closest("button, a.btn")) clickSound(); }, true);
 
 /* ---------- 古文散文題庫 ---------- */
 let classicsCache = null;
@@ -639,12 +677,15 @@ function settings() {
   show(`
     <h1>⚙️ 設定</h1>
     <div class="card"><h3>目前使用者：${iconOf(player)} ${esc(player)}</h3><div class="row"><button class="btn secondary small" id="ic">換圖案</button><button class="btn secondary small" id="sw">換人</button></div></div>
-    <div class="card"><h3>字的大小</h3><div class="row"><button class="btn secondary small" data-f="20">小</button><button class="btn secondary small" data-f="22">中</button><button class="btn secondary small" data-f="26">大</button></div><p class="muted">目前：${f >= 26 ? "大" : f >= 22 ? "中" : "小"}</p></div>
+    <div class="card"><h3>字的大小</h3><div class="row">${[[18, "小"], [22, "中"], [27, "大"]].map(([v, l]) => `<button class="btn small ${f === v ? "green" : "secondary"}" data-f="${v}">${l}</button>`).join("")}</div><p class="muted">目前：${f >= 27 ? "大" : f >= 22 ? "中" : "小"}</p></div>
     <div class="card"><h3>朗讀速度</h3><div class="row"><button class="btn secondary small" data-r="0.7">慢</button><button class="btn secondary small" data-r="0.85">普通</button><button class="btn secondary small" data-r="1">快</button></div>
       <button class="speak" id="test">🔊 試聽</button></div>
-    <div class="card"><h3>🎵 遊戲時的背景音樂</h3><div class="row"><button class="btn small ${music.on() ? "green" : "secondary"}" data-m="1">開</button><button class="btn small ${music.on() ? "secondary" : "green"}" data-m="0">關</button></div>
-      <p class="muted">音量</p><div class="row"><button class="btn secondary small" data-v="0.4">小</button><button class="btn secondary small" data-v="0.6">中</button><button class="btn secondary small" data-v="1.4">大</button></div>
-      <button class="speak" id="mtest">▶ 試聽 5 秒</button><p class="muted" style="font-size:16px">聽不到的話，請確認手機沒有開靜音、音量有調大</p></div>
+    <div class="card"><h3>🎵 背景音樂</h3><p class="muted">一般頁面是輕柔音樂，玩遊戲時換成輕快音樂</p>
+      <div class="row"><button class="btn small ${music.on() ? "green" : "secondary"}" data-m="1">開</button><button class="btn small ${music.on() ? "secondary" : "green"}" data-m="0">關</button></div>
+      <p class="muted">音量</p><div class="row">${[[0.3, "小"], [0.6, "中"], [1.1, "大"]].map(([v, l]) => `<button class="btn small ${store.get("music_vol", 0.6) === v ? "green" : "secondary"}" data-mv="${v}">${l}</button>`).join("")}</div>
+      <div class="row"><button class="speak" id="mcalm">▶ 試聽輕柔</button><button class="speak" id="mgame">▶ 試聽輕快</button></div>
+      <p class="muted" style="font-size:0.75rem">聽不到的話，請確認手機沒有開靜音、音量有調大</p></div>
+    <div class="card"><h3>🔔 按鈕與答題音效</h3><div class="row"><button class="btn small ${sfxOn() ? "green" : "secondary"}" data-s="1">開</button><button class="btn small ${sfxOn() ? "secondary" : "green"}" data-s="0">關</button></div></div>
     <div class="card"><h3>遊戲等級</h3>${Object.entries(GAMES).map(([k, g]) => `<p>${g.icon} ${g.name}：第 ${lv[k]} 級</p>`).join("")}<p class="muted">等級會依表現自動調整（1–${MAX_LV} 級）</p></div>
     <p class="muted center">${cloudOn() ? "☁️ 雲端排行榜：已連線" : "📱 成績只存在這支手機"}</p>
     <div class="card" style="text-align:center">
@@ -661,10 +702,11 @@ function settings() {
   app.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { store.set("font", +b.dataset.f); applyFont(); settings(); });
   app.querySelectorAll("[data-r]").forEach(b => b.onclick = () => { store.set("rate", +b.dataset.r); speak("您好，這是朗讀速度測試。"); });
   app.querySelector("#test").onclick = () => speak("您好，今天也一起動動腦吧！");
-  app.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { store.set("music", b.dataset.m === "1"); settings(); });
-  const tryMusic = () => { const was = store.get("music", true); store.set("music", true); music.stop(); music.start(); store.set("music", was); setTimeout(() => music.stop(), 5000); };
-  app.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { store.set("music_vol", +b.dataset.v); tryMusic(); });
-  app.querySelector("#mtest").onclick = tryMusic;
+  app.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { store.set("music", b.dataset.m === "1"); music.refresh(); settings(); });
+  app.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => { store.set("music_vol", +b.dataset.mv); music.refresh(); settings(); });
+  app.querySelectorAll("[data-s]").forEach(b => b.onclick = () => { store.set("sfx", b.dataset.s === "1"); settings(); });
+  app.querySelector("#mcalm").onclick = () => music.preview("calm");
+  app.querySelector("#mgame").onclick = () => music.preview("game");
 }
 
 /* ---------- 啟動 ---------- */
