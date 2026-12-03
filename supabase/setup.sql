@@ -4,6 +4,7 @@
 create table if not exists public.scores (
   id          bigint generated always as identity primary key,
   player      text        not null check (char_length(player) between 1 and 20),
+  icon        text,
   game        text        not null check (game in ('read','schulte','find','memory','checkin')),
   score       int         not null check (score between 0 and 100),
   level       int         not null default 1 check (level between 0 and 5),
@@ -11,6 +12,9 @@ create table if not exists public.scores (
   daily       boolean     not null default false,
   created_at  timestamptz not null default now()
 );
+
+-- 舊版資料表補上頭像欄位（新建的表已經有，這行不會出錯）
+alter table public.scores add column if not exists icon text;
 
 create index if not exists scores_played_on_idx on public.scores (played_on desc);
 create index if not exists scores_player_idx    on public.scores (player);

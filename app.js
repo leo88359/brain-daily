@@ -61,7 +61,7 @@ const cloudOn = () => !!(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY);
 const sbHeaders = () => ({ apikey: CFG.SUPABASE_ANON_KEY, Authorization: "Bearer " + CFG.SUPABASE_ANON_KEY, "Content-Type": "application/json" });
 
 function saveRecord(game, score, level, daily) {
-  const rec = { player, game, score: Math.round(score), level, played_on: today(), daily: !!daily, created_at: new Date().toISOString() };
+  const rec = { player, icon: iconOf(player), game, score: Math.round(score), level, played_on: today(), daily: !!daily, created_at: new Date().toISOString() };
   const local = store.get("records", []); local.push(rec); store.set("records", local.slice(-3000));
   if (cloudOn()) { const q = store.get("queue", []); q.push(rec); store.set("queue", q); flushQueue(); }
 }
@@ -82,7 +82,7 @@ setInterval(flushQueue, 60000);
 async function allRecords() {
   if (cloudOn()) {
     try {
-      const r = await fetch(CFG.SUPABASE_URL.replace(/\/$/, "") + "/rest/v1/scores?select=player,game,score,level,played_on,daily&order=played_on.desc&limit=10000", { headers: sbHeaders() });
+      const r = await fetch(CFG.SUPABASE_URL.replace(/\/$/, "") + "/rest/v1/scores?select=player,icon,game,score,level,played_on,daily&order=played_on.desc&limit=10000", { headers: sbHeaders() });
       if (r.ok) { const rows = await r.json(); store.set("cloud_cache", rows); return { rows, cloud: true }; }
     } catch (e) {}
     return { rows: store.get("cloud_cache", store.get("records", [])), cloud: true, stale: true };
@@ -142,30 +142,64 @@ nav.addEventListener("click", e => { const b = e.target.closest("button"); if (!
 function applyFont() { document.body.style.fontSize = store.get("font", 22) + "px"; }
 
 /* ---------- 選名字 ---------- */
+/* ---------- 頭像 ---------- */
+const EMOJIS = ["👵", "👴", "🧓", "👩‍🦳", "👨‍🦳", "😊", "😄", "😎", "🌸", "🌻", "🌷", "🍀", "🐱", "🐶", "🐼", "🐯", "🐢", "🐟", "🦉", "🐔", "🍎", "🍊", "🍵", "☕", "⭐", "🌙", "☀️", "🌈", "🎵", "⚽", "🏓", "🎣", "🐰", "🌺", "🍉", "📚"];
+function iconOf(n, rows) {
+  const m = store.get("icons", {});
+  if (m[n]) return m[n];
+  const r = (rows || store.get("cloud_cache", [])).find(r => r.player === n && r.icon);
+  return r ? r.icon : "🙂";
+}
+function setIcon(n, ic) { const m = store.get("icons", {}); m[n] = ic; store.set("icons", m); }
+const emojiPicker = sel => `<div class="grid" style="grid-template-columns:repeat(6,1fr);gap:6px">${EMOJIS.map(e => `<button class="cell emo ${e === sel ? "hit" : ""}" data-e="${e}" style="font-size:30px">${e}</button>`).join("")}</div>`;
+function bindPicker(onPick) {
+  app.querySelectorAll(".emo").forEach(b => b.onclick = () => {
+    app.querySelectorAll(".emo").forEach(x => x.classList.remove("hit")); b.classList.add("hit"); onPick(b.dataset.e);
+  });
+}
+
+/* ---------- 選名字（全部由長輩自訂） ---------- */
 async function pickPlayer() {
-  const extra = store.get("extra_players", []);
   const known = new Map();
-  (CFG.PLAYERS || []).forEach(p => known.set(p.name, p.icon || "🙂"));
-  extra.forEach(n => known.has(n) || known.set(n, "🙂"));
+  store.get("extra_players", []).forEach(n => known.set(n, iconOf(n)));
   // 家人已經用過的名字（雲端）也列出來，換手機時直接點自己的名字
-  if (cloudOn()) { try { (await allRecords()).rows.forEach(r => known.has(r.player) || known.set(r.player, "🙂")); } catch (e) {} }
+  let rows = [];
+  if (cloudOn()) { try { rows = (await allRecords()).rows; rows.forEach(r => known.has(r.player) || known.set(r.player, iconOf(r.player, rows))); } catch (e) {} }
   const list = [...known.entries()];
+  let pick = "";
   show(`
     <h1 class="center">👋 歡迎！</h1>
     ${list.length ? `<p class="center">用過的話，請點您的名字</p>
     ${list.map(([n, ic]) => `<button class="btn secondary name-btn" data-n="${esc(n)}">${ic} ${esc(n)}</button>`).join("")}` : ""}
     <div class="card"><h3>${list.length ? "第一次來？" : "請問要怎麼稱呼您？"}</h3>
-      <p class="muted">輸入您喜歡的稱呼，例如：阿嬤、王伯伯、小美</p>
+      <p class="muted">① 輸入您喜歡的稱呼，例如：王伯伯、林阿姨、小美</p>
       <input id="newname" maxlength="8" placeholder="在這裡輸入稱呼" style="width:100%;font-size:26px;padding:14px;border-radius:12px;border:2px solid var(--line);font-family:inherit">
+      <p class="muted" style="margin-top:16px">② 選一個代表您的圖案</p>
+      ${emojiPicker("")}
+      <p class="center" id="preview" style="font-size:28px;font-weight:700;min-height:44px"></p>
       <p id="warn" class="feedback no"></p>
       <button class="btn green" id="addn">好了，開始！</button></div>`, false);
-  app.querySelectorAll("[data-n]").forEach(b => b.onclick = () => { player = b.dataset.n; store.set("player", player); home(); });
+  const name = () => app.querySelector("#newname").value.trim().replace(/\s+/g, "");
+  const upd = () => { app.querySelector("#warn").textContent = ""; app.querySelector("#preview").textContent = (pick || name()) ? `${pick || "🙂"} ${name()}` : ""; };
+  app.querySelector("#newname").oninput = upd;
+  bindPicker(e => { pick = e; upd(); });
+  app.querySelectorAll("[data-n]").forEach(b => b.onclick = () => { player = b.dataset.n; store.set("player", player); setIcon(player, known.get(player)); home(); });
   app.querySelector("#addn").onclick = () => {
-    const n = app.querySelector("#newname").value.trim().replace(/\s+/g, "");
-    if (!n) { app.querySelector("#warn").textContent = "請先輸入稱呼喔"; return; }
+    const n = name(), w = app.querySelector("#warn");
+    if (!n) { w.textContent = "請先輸入稱呼喔"; return; }
+    if (!pick) { w.textContent = "請選一個圖案喔"; return; }
     if (known.has(n) && !confirm(`「${n}」已經有人用了，是您本人嗎？\n按「確定」用這個名字，按「取消」換一個`)) return;
-    store.set("extra_players", Array.from(new Set(extra.concat(n)))); player = n; store.set("player", player); home();
+    store.set("extra_players", Array.from(new Set(store.get("extra_players", []).concat(n))));
+    player = n; store.set("player", player); setIcon(n, pick); home();
   };
+}
+function changeIcon() {
+  let pick = iconOf(player);
+  show(`<h1>🎨 換圖案</h1><div class="card"><p class="center" id="preview" style="font-size:30px;font-weight:700">${pick} ${esc(player)}</p>${emojiPicker(pick)}</div>
+    <button class="btn green" id="ok">儲存</button><button class="btn secondary" id="c">取消</button>`, true, "settings");
+  bindPicker(e => { pick = e; app.querySelector("#preview").textContent = `${pick} ${player}`; });
+  app.querySelector("#ok").onclick = () => { setIcon(player, pick); toast("已更換圖案"); settings(); };
+  app.querySelector("#c").onclick = settings;
 }
 
 /* ---------- 首頁 ---------- */
@@ -176,7 +210,7 @@ function home() {
   const doneAll = ds.idx >= DAILY_ORDER.length;
   show(`
     <div class="topbar"><div class="hello">${zhDate(today())}</div>${streak ? `<div class="streak">🔥 連續 ${streak} 天</div>` : ""}</div>
-    <h1>${esc(player)}，您好！</h1>
+    <h1>${iconOf(player)} ${esc(player)}，您好！</h1>
     <div class="card">
       <h2>☀️ 今日訓練（約 10 分鐘）</h2>
       <div class="steps">${DAILY_ORDER.map((g, i) => `<span class="${i < ds.idx ? "done" : i === ds.idx ? "now" : ""}"></span>`).join("")}</div>
@@ -458,9 +492,9 @@ async function board() {
     <div class="tabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${boardTab === k ? "on" : ""}">${l}</button>`).join("")}</div>
     ${boardTab === "game" ? `<div class="tabs">${Object.entries(GAMES).map(([k, g]) => `<button data-gs="${k}" class="${gsel === k ? "on" : ""}">${g.icon} ${g.name}</button>`).join("")}</div>` : ""}
     <div class="card"><h3>${title}</h3>
-      ${list.map(([n, v], i) => `<div class="rank ${n === player ? "me" : ""}"><span class="no">${medal(i)}</span><span class="nm">${esc(n)}</span><span class="val">${v == null ? "—" : (boardTab === "progress" && v > 0 ? "+" : "") + v + " " + unit}</span></div>`).join("")}
+      ${list.map(([n, v], i) => `<div class="rank ${n === player ? "me" : ""}"><span class="no">${medal(i)}</span><span class="nm">${iconOf(n, rows)} ${esc(n)}</span><span class="val">${v == null ? "—" : (boardTab === "progress" && v > 0 ? "+" : "") + v + " " + unit}</span></div>`).join("")}
       ${note ? `<p class="muted">${note}</p>` : ""}</div>
-    <div class="card"><h3>📈 ${esc(player)} 最近 7 天</h3>
+    <div class="card"><h3>📈 ${iconOf(player)} ${esc(player)} 最近 7 天</h3>
       <div style="display:flex;align-items:flex-end;gap:6px;height:150px">${my7.map(x => `<div style="flex:1;text-align:center"><div style="font-size:15px">${x.s || ""}</div><div style="background:${x.d === t ? "var(--primary)" : "#f2b88d"};height:${Math.round(110 * x.s / mx)}px;border-radius:6px 6px 0 0;min-height:3px"></div><div style="font-size:15px;color:var(--muted)">${+x.d.slice(8)}日</div></div>`).join("")}</div></div>`, true, "board");
   app.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { boardTab = b.dataset.t; board(); });
   app.querySelectorAll("[data-gs]").forEach(b => b.onclick = () => { store.set("board_game", b.dataset.gs); board(); });
@@ -471,12 +505,13 @@ function settings() {
   const f = store.get("font", 22), rate = store.get("rate", 0.85), lv = levels();
   show(`
     <h1>⚙️ 設定</h1>
-    <div class="card"><h3>目前使用者：${esc(player)}</h3><button class="btn secondary small" id="sw">換人</button></div>
+    <div class="card"><h3>目前使用者：${iconOf(player)} ${esc(player)}</h3><div class="row"><button class="btn secondary small" id="ic">換圖案</button><button class="btn secondary small" id="sw">換人</button></div></div>
     <div class="card"><h3>字的大小</h3><div class="row"><button class="btn secondary small" data-f="20">小</button><button class="btn secondary small" data-f="22">中</button><button class="btn secondary small" data-f="26">大</button></div><p class="muted">目前：${f >= 26 ? "大" : f >= 22 ? "中" : "小"}</p></div>
     <div class="card"><h3>朗讀速度</h3><div class="row"><button class="btn secondary small" data-r="0.7">慢</button><button class="btn secondary small" data-r="0.85">普通</button><button class="btn secondary small" data-r="1">快</button></div>
       <button class="speak" id="test">🔊 試聽</button></div>
     <div class="card"><h3>遊戲等級</h3>${Object.entries(GAMES).map(([k, g]) => `<p>${g.icon} ${g.name}：第 ${lv[k]} 級</p>`).join("")}<p class="muted">等級會依表現自動調整（1–5 級）</p></div>
     <p class="muted center">${cloudOn() ? "☁️ 雲端排行榜：已連線" : "📱 成績只存在這支手機"}</p>`, true, "settings");
+  app.querySelector("#ic").onclick = changeIcon;
   app.querySelector("#sw").onclick = () => { store.set("player", null); player = null; pickPlayer(); };
   app.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { store.set("font", +b.dataset.f); applyFont(); settings(); });
   app.querySelectorAll("[data-r]").forEach(b => b.onclick = () => { store.set("rate", +b.dataset.r); speak("您好，這是朗讀速度測試。"); });
