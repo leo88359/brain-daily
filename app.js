@@ -1,0 +1,483 @@
+/* 動動腦．每日一下 — 主程式（純前端，無需建置） */
+(() => {
+"use strict";
+const CFG = window.BRAIN_CONFIG || {};
+const TZ = CFG.TIMEZONE || "Asia/Taipei";
+const app = document.getElementById("app");
+const nav = document.getElementById("nav");
+
+/* ---------- 小工具 ---------- */
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("bd_" + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem("bd_" + k, JSON.stringify(v)); } catch (e) {} }
+};
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const fmtDate = d => new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+const today = () => fmtDate(new Date());
+const addDays = (ds, n) => { const d = new Date(ds + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const weekStart = ds => { const d = new Date(ds + "T12:00:00Z"); const wd = (d.getUTCDay() + 6) % 7; return addDays(ds, -wd); };
+const zhDate = ds => { const [y, m, d] = ds.split("-").map(Number); const w = "日一二三四五六"[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]; return `${m} 月 ${d} 日（星期${w}）`; };
+function toast(msg, ms = 1800) { const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), ms); }
+
+/* ---------- 音效與語音 ---------- */
+let actx;
+function beep(ok) {
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.frequency.value = ok ? 880 : 220; o.type = ok ? "sine" : "square";
+    g.gain.setValueAtTime(0.12, actx.currentTime); g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + (ok ? 0.18 : 0.3));
+    o.connect(g); g.connect(actx.destination); o.start(); o.stop(actx.currentTime + 0.3);
+  } catch (e) {}
+  if (!ok && navigator.vibrate) navigator.vibrate(120);
+}
+function speak(text) {
+  if (!("speechSynthesis" in window)) { toast("這支手機不支援朗讀"); return; }
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "zh-TW"; u.rate = store.get("rate", 0.85);
+  const vs = speechSynthesis.getVoices();
+  const v = vs.find(v => /zh[-_]TW/i.test(v.lang)) || vs.find(v => /^zh/i.test(v.lang));
+  if (v) u.voice = v;
+  speechSynthesis.speak(u);
+}
+function stopSpeak() { try { speechSynthesis.cancel(); } catch (e) {} }
+
+/* ---------- 玩家與資料 ---------- */
+const GAMES = {
+  read:    { name: "時事閱讀", icon: "📰", desc: "讀一則新消息，回答小問題" },
+  schulte: { name: "數字順序", icon: "🔢", desc: "從 1 開始依序點下去" },
+  find:    { name: "找目標",   icon: "🔍", desc: "把一樣的圖案全部找出來" },
+  memory:  { name: "記憶翻牌", icon: "🃏", desc: "翻開兩張一樣的牌" }
+};
+const DAILY_ORDER = ["read", "schulte", "find", "memory"];
+let player = store.get("player", null);
+const levels = () => store.get("levels_" + player, { read: 1, schulte: 1, find: 1, memory: 1 });
+function setLevel(g, lv) { const l = levels(); l[g] = clamp(lv, 1, 5); store.set("levels_" + player, l); }
+
+const cloudOn = () => !!(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY);
+const sbHeaders = () => ({ apikey: CFG.SUPABASE_ANON_KEY, Authorization: "Bearer " + CFG.SUPABASE_ANON_KEY, "Content-Type": "application/json" });
+
+function saveRecord(game, score, level, daily) {
+  const rec = { player, game, score: Math.round(score), level, played_on: today(), daily: !!daily, created_at: new Date().toISOString() };
+  const local = store.get("records", []); local.push(rec); store.set("records", local.slice(-3000));
+  if (cloudOn()) { const q = store.get("queue", []); q.push(rec); store.set("queue", q); flushQueue(); }
+}
+// 網路不穩時先排隊，之後自動補傳（斷點續傳）
+let flushing = false;
+async function flushQueue() {
+  if (!cloudOn() || flushing) return;
+  const q = store.get("queue", []); if (!q.length) return;
+  flushing = true;
+  try {
+    const r = await fetch(CFG.SUPABASE_URL.replace(/\/$/, "") + "/rest/v1/scores", { method: "POST", headers: { ...sbHeaders(), Prefer: "return=minimal" }, body: JSON.stringify(q) });
+    if (r.ok) { const now = store.get("queue", []); store.set("queue", now.slice(q.length)); }
+  } catch (e) {} finally { flushing = false; }
+}
+window.addEventListener("online", flushQueue);
+setInterval(flushQueue, 60000);
+
+async function allRecords() {
+  if (cloudOn()) {
+    try {
+      const r = await fetch(CFG.SUPABASE_URL.replace(/\/$/, "") + "/rest/v1/scores?select=player,game,score,level,played_on,daily&order=played_on.desc&limit=10000", { headers: sbHeaders() });
+      if (r.ok) { const rows = await r.json(); store.set("cloud_cache", rows); return { rows, cloud: true }; }
+    } catch (e) {}
+    return { rows: store.get("cloud_cache", store.get("records", [])), cloud: true, stale: true };
+  }
+  return { rows: store.get("records", []), cloud: false };
+}
+function myStreak() {
+  const days = new Set(store.get("records", []).filter(r => r.player === player && r.game === "checkin").map(r => r.played_on));
+  let n = 0, d = today();
+  if (!days.has(d)) d = addDays(d, -1);
+  while (days.has(d)) { n++; d = addDays(d, -1); }
+  return n;
+}
+
+/* ---------- 時事題庫 ---------- */
+let newsCache = null;
+async function loadNews() {
+  if (newsCache) return newsCache;
+  const t = today();
+  let items = [];
+  try {
+    const m = await (await fetch("data/news/manifest.json", { cache: "no-cache" })).json();
+    const dates = (m.dates || []).filter(d => d <= t && d >= addDays(t, -13)).sort().reverse();
+    for (const d of dates.slice(0, 14)) {
+      try { const j = await (await fetch(`data/news/${d}.json`, { cache: "no-cache" })).json(); (j.items || []).forEach((it, i) => items.push({ ...it, id: `${d}-${i}`, date: d })); } catch (e) {}
+    }
+  } catch (e) {}
+  let ever = [];
+  try { ever = ((await (await fetch("data/news/evergreen.json", { cache: "no-cache" })).json()).items || []).map((it, i) => ({ ...it, id: "ev-" + i, date: null })); } catch (e) {}
+  newsCache = { items, ever };
+  return newsCache;
+}
+async function pickNews(forDaily) {
+  const { items, ever } = await loadNews();
+  const done = new Set(store.get("read_done_" + player, []));
+  if (forDaily) {
+    const todays = items.filter(i => i.date === today());
+    const pool = (todays.length ? todays : items).filter(i => !done.has(i.id));
+    return pool[0] || shuffle(ever.filter(i => !done.has(i.id)))[0] || items[0] || ever[0];
+  }
+  const pool = items.filter(i => !done.has(i.id));
+  return pool[0] || shuffle(ever.filter(i => !done.has(i.id)))[0] || shuffle(items.concat(ever))[0];
+}
+
+/* ---------- 畫面切換 ---------- */
+let cleanup = null;
+function show(html, navOn = true, active = "") {
+  if (cleanup) { cleanup(); cleanup = null; }
+  stopSpeak();
+  app.innerHTML = html;
+  nav.hidden = !navOn;
+  nav.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.go === active));
+  window.scrollTo(0, 0);
+}
+nav.addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; ({ home: home, board: board, settings: settings })[b.dataset.go](); });
+
+function applyFont() { document.body.style.fontSize = store.get("font", 22) + "px"; }
+
+/* ---------- 選名字 ---------- */
+function pickPlayer() {
+  const extra = store.get("extra_players", []);
+  const list = (CFG.PLAYERS || []).concat(extra.map(n => ({ name: n, icon: "🙂" })));
+  show(`
+    <h1 class="center">👋 歡迎！</h1>
+    <p class="center">請點您的名字</p>
+    ${list.map(p => `<button class="btn secondary name-btn" data-n="${esc(p.name)}">${p.icon || "🙂"} ${esc(p.name)}</button>`).join("")}
+    <div class="card"><p class="muted">名單裡沒有您嗎？</p>
+      <input id="newname" maxlength="8" placeholder="輸入稱呼，例如：大舅" style="width:100%;font-size:24px;padding:12px;border-radius:12px;border:2px solid var(--line);font-family:inherit">
+      <button class="btn small green" id="addn">加入</button></div>`, false);
+  app.querySelectorAll("[data-n]").forEach(b => b.onclick = () => { player = b.dataset.n; store.set("player", player); home(); });
+  app.querySelector("#addn").onclick = () => {
+    const n = app.querySelector("#newname").value.trim(); if (!n) return;
+    store.set("extra_players", Array.from(new Set(extra.concat(n)))); player = n; store.set("player", player); home();
+  };
+}
+
+/* ---------- 首頁 ---------- */
+function dailyState() { const s = store.get("daily_" + player, null); return s && s.date === today() ? s : { date: today(), idx: 0, results: [] }; }
+function home() {
+  if (!player) return pickPlayer();
+  const ds = dailyState(), lv = levels(), streak = myStreak();
+  const doneAll = ds.idx >= DAILY_ORDER.length;
+  show(`
+    <div class="topbar"><div class="hello">${zhDate(today())}</div>${streak ? `<div class="streak">🔥 連續 ${streak} 天</div>` : ""}</div>
+    <h1>${esc(player)}，您好！</h1>
+    <div class="card">
+      <h2>☀️ 今日訓練（約 10 分鐘）</h2>
+      <div class="steps">${DAILY_ORDER.map((g, i) => `<span class="${i < ds.idx ? "done" : i === ds.idx ? "now" : ""}"></span>`).join("")}</div>
+      <p class="center muted">${doneAll ? "今天完成了，真厲害！明天再來喔" : ds.idx ? `已完成 ${ds.idx} 關，繼續加油` : "4 個小遊戲，一關一關來"}</p>
+      <button class="btn ${doneAll ? "secondary" : "green"}" id="daily">${doneAll ? "看今天的成績" : ds.idx ? "▶ 繼續今日訓練" : "▶ 開始今日訓練"}</button>
+    </div>
+    <h2>🎮 自由練習</h2>
+    ${Object.entries(GAMES).map(([k, g]) => `<button class="game-tile" data-g="${k}"><span class="ico">${g.icon}</span><span><div class="t">${g.name}</div><div class="d">${g.desc}</div></span><span class="lv">第 ${lv[k]} 級</span></button>`).join("")}
+  `, true, "home");
+  app.querySelector("#daily").onclick = () => doneAll ? dailySummary() : runDaily();
+  app.querySelectorAll("[data-g]").forEach(b => b.onclick = () => runGame(b.dataset.g, false, home));
+}
+
+/* ---------- 每日訓練流程（可中途離開、回來接續） ---------- */
+function runDaily() {
+  const ds = dailyState();
+  if (ds.idx >= DAILY_ORDER.length) return dailySummary();
+  const g = DAILY_ORDER[ds.idx];
+  show(`
+    <div class="steps">${DAILY_ORDER.map((x, i) => `<span class="${i < ds.idx ? "done" : i === ds.idx ? "now" : ""}"></span>`).join("")}</div>
+    <p class="center muted">今日訓練 第 ${ds.idx + 1} / 4 關</p>
+    <div class="card center"><div style="font-size:72px">${GAMES[g].icon}</div><h2>${GAMES[g].name}</h2><p>${GAMES[g].desc}</p></div>
+    <button class="btn green" id="go">準備好了，開始！</button>
+    <button class="btn secondary small" id="later">先休息，等一下再玩</button>`, false);
+  // 每完成一關就立刻存進度：中途關掉 App，下次打開會從下一關接續
+  app.querySelector("#go").onclick = () => runGame(g, true, () => {
+    const s = dailyState();
+    if (s.idx >= DAILY_ORDER.length) dailySummary(true); else runDaily();
+  }, r => {
+    const s = dailyState(); s.results[s.idx] = r; s.idx++; store.set("daily_" + player, s);
+    if (s.idx >= DAILY_ORDER.length) saveRecord("checkin", 0, 0, true);
+  });
+  app.querySelector("#later").onclick = home;
+}
+function dailySummary(fresh) {
+  const ds = dailyState();
+  const total = ds.results.reduce((a, r) => a + (r ? r.score : 0), 0);
+  show(`
+    <h1 class="center">${fresh ? "🎉 今日訓練完成！" : "📋 今天的成績"}</h1>
+    <div class="card center"><div class="muted">今日總分</div><div class="score-big">${total}</div><div class="muted">滿分 400</div>
+      <p>🔥 已連續打卡 <b>${myStreak()}</b> 天</p></div>
+    <div class="card">${DAILY_ORDER.map((g, i) => `<div class="rank"><span class="no">${GAMES[g].icon}</span><span class="nm">${GAMES[g].name}</span><span class="val">${ds.results[i] ? ds.results[i].score : "—"} 分</span></div>`).join("")}</div>
+    <button class="btn" id="b">🏆 看排行榜</button><button class="btn secondary" id="h">回首頁</button>`, true, "home");
+  app.querySelector("#b").onclick = board; app.querySelector("#h").onclick = home;
+}
+
+/* ---------- 共用：開始一個遊戲並處理結果 ---------- */
+function runGame(g, daily, next, onResult) {
+  const lv = levels()[g];
+  const finish = res => {
+    saveRecord(g, res.score, lv, daily);
+    let msg = "";
+    if (res.good && lv < 5) { setLevel(g, lv + 1); msg = "表現很好！下次會稍微難一點 💪"; }
+    else if (res.score < 45 && lv > 1) { setLevel(g, lv - 1); msg = "下次會簡單一點，慢慢來 😊"; }
+    if (onResult) onResult({ score: res.score });
+    const stars = res.score >= 85 ? 3 : res.score >= 60 ? 2 : 1;
+    show(`
+      <h2 class="center">${GAMES[g].icon} ${GAMES[g].name}</h2>
+      <div class="card center pop"><div class="stars">${"⭐".repeat(stars)}${"☆".repeat(3 - stars)}</div>
+        <div class="score-big">${res.score}</div><div class="muted">分（第 ${lv} 級）</div>
+        <p>${esc(res.detail || "")}</p>${msg ? `<p><b>${msg}</b></p>` : ""}</div>
+      <button class="btn green" id="n">${daily ? "下一關 ▶" : "回首頁"}</button>
+      ${daily ? "" : `<button class="btn secondary" id="again">再玩一次</button>`}`, false);
+    app.querySelector("#n").onclick = next;
+    const a = app.querySelector("#again"); if (a) a.onclick = () => runGame(g, false, next);
+  };
+  const quit = () => (daily ? home() : home());
+  ({ read: gameRead, schulte: gameSchulte, find: gameFind, memory: gameMemory })[g](lv, finish, quit, daily);
+}
+const header = (g, quit) => `<div class="topbar"><button class="back" id="quit">✕ 離開</button><b>${GAMES[g].icon} ${GAMES[g].name}</b><span style="width:60px"></span></div>`;
+const bindQuit = quit => { const q = app.querySelector("#quit"); if (q) q.onclick = () => { if (confirmQuit()) quit(); }; };
+function confirmQuit() { return true; }
+
+/* ---------- 遊戲 1：時事閱讀 ---------- */
+async function gameRead(lv, finish, quit, daily) {
+  show(`<p class="center muted" style="margin-top:30vh">準備文章中…</p>`, false);
+  const it = await pickNews(daily);
+  if (!it) { show(`${header("read")}<div class="card">目前沒有文章，請稍後再試。</div><button class="btn" id="b">回首頁</button>`, false); app.querySelector("#b").onclick = home; return; }
+  const hideArticle = lv >= 3;
+  const qs = (it.questions || []).slice(0, lv >= 4 ? 3 : Math.min(3, Math.max(2, (it.questions || []).length)));
+  const txt = `${it.title}。${it.body}`;
+  const articleHTML = `<div class="card"><span class="tag">${esc(it.category || "生活")}</span>${it.date ? ` <span class="muted">${zhDate(it.date)}</span>` : ""}
+      <h2>${esc(it.title)}</h2><button class="speak" id="say">🔊 唸給我聽</button>
+      <p class="article">${esc(it.body)}</p>${it.source ? `<p class="muted">資料來源：${esc(it.source)}</p>` : ""}</div>`;
+  show(`${header("read")}${articleHTML}
+    <p class="center muted">${hideArticle ? "讀完後會把文章收起來，考考您記得多少" : "讀完後回答小問題，文章會留在上面"}</p>
+    <button class="btn green" id="ok">我讀完了，開始回答</button>`, false);
+  bindQuit(quit);
+  app.querySelector("#say").onclick = () => speak(txt);
+  let qi = 0, correct = 0, peek = false;
+  const ask = () => {
+    if (qi >= qs.length) {
+      const done = store.get("read_done_" + player, []); done.push(it.id); store.set("read_done_" + player, done.slice(-200));
+      const score = Math.round(100 * correct / qs.length * (peek ? 0.85 : 1));
+      return finish({ score, good: correct === qs.length && !peek, detail: `答對 ${correct} / ${qs.length} 題${peek ? "（有回頭看文章）" : ""}` });
+    }
+    const q = qs[qi];
+    const order = shuffle(q.options.map((o, i) => i));
+    show(`${header("read")}${hideArticle ? "" : articleHTML}
+      <div class="card"><p class="muted">第 ${qi + 1} / ${qs.length} 題</p><h3>${esc(q.q)}</h3><button class="speak" id="sayq">🔊 唸題目</button>
+      ${order.map(i => `<button class="opt" data-i="${i}">${esc(q.options[i])}</button>`).join("")}
+      <div id="fb"></div></div>
+      ${hideArticle ? `<button class="btn secondary small" id="peek">📖 再看一次文章（分數打 85 折）</button>` : ""}`, false);
+    bindQuit(quit);
+    const say = app.querySelector("#say"); if (say) say.onclick = () => speak(txt);
+    app.querySelector("#sayq").onclick = () => speak(q.q + "。" + order.map((i, k) => `第${k + 1}個，${q.options[i]}`).join("。"));
+    const pk = app.querySelector("#peek");
+    if (pk) pk.onclick = () => { peek = true; pk.remove(); app.querySelector(".card").insertAdjacentHTML("beforebegin", articleHTML); const s2 = app.querySelector("#say"); if (s2) s2.onclick = () => speak(txt); };
+    let answered = false;
+    app.querySelectorAll(".opt").forEach(b => b.onclick = () => {
+      if (answered) return; answered = true;
+      const pick = +b.dataset.i, ok = pick === q.answer;
+      if (ok) correct++;
+      beep(ok);
+      b.classList.add(ok ? "right" : "wrong");
+      app.querySelector(`.opt[data-i="${q.answer}"]`).classList.add("right");
+      app.querySelector("#fb").innerHTML = `<p class="feedback ${ok ? "ok" : "no"}">${ok ? "答對了！👍" : "沒關係，正確答案已標成綠色"}</p>${q.explain ? `<p class="muted">${esc(q.explain)}</p>` : ""}<button class="btn" id="nx">下一題 ▶</button>`;
+      app.querySelector("#nx").onclick = () => { qi++; ask(); };
+      app.querySelector("#nx").scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  };
+  app.querySelector("#ok").onclick = () => { stopSpeak(); ask(); };
+}
+
+/* ---------- 遊戲 2：數字順序（舒爾特方格） ---------- */
+function gameSchulte(lv, finish, quit) {
+  const n = [3, 4, 5, 5, 6][lv - 1], total = n * n, greyDone = lv < 4;
+  const nums = shuffle(Array.from({ length: total }, (_, i) => i + 1));
+  let next = 1, wrong = 0, t0 = Date.now(), timer;
+  show(`${header("schulte")}
+    <div class="hud"><span>請點：<b id="nx" style="font-size:32px;color:var(--primary)">1</b></span><span>⏱ <b id="tm">0</b> 秒</span></div>
+    <p class="muted center">從 1 點到 ${total}${greyDone ? "" : "（點過的不會變灰，要記住喔）"}</p>
+    <div class="grid" style="grid-template-columns:repeat(${n},1fr)">${nums.map(v => `<button class="cell" data-v="${v}" style="font-size:${n >= 6 ? 26 : n >= 5 ? 30 : 38}px;font-weight:800">${v}</button>`).join("")}</div>`, false);
+  bindQuit(quit);
+  timer = setInterval(() => { const e = app.querySelector("#tm"); if (e) e.textContent = Math.floor((Date.now() - t0) / 1000); }, 500);
+  cleanup = () => clearInterval(timer);
+  app.querySelectorAll(".cell").forEach(c => c.onclick = () => {
+    const v = +c.dataset.v;
+    if (v === next) {
+      if (greyDone) c.classList.add("done"); else { c.classList.add("hit"); setTimeout(() => c.classList.remove("hit"), 250); }
+      next++;
+      const nx = app.querySelector("#nx"); if (nx) nx.textContent = Math.min(next, total);
+      if (next > total) {
+        clearInterval(timer);
+        const sec = (Date.now() - t0) / 1000, target = total * [2.2, 2.0, 1.9, 2.0, 2.0][lv - 1];
+        const score = clamp(Math.round(100 * Math.min(1, target / sec) - wrong * 3), 10, 100);
+        finish({ score, good: score >= 80, detail: `花了 ${Math.round(sec)} 秒，點錯 ${wrong} 次` });
+      }
+    } else if (v > next) { wrong++; beep(false); c.classList.add("miss"); setTimeout(() => c.classList.remove("miss"), 300); }
+  });
+}
+
+/* ---------- 遊戲 3：找目標 ---------- */
+const EASY = ["🍎", "🚗", "🐶", "⭐", "🌸", "🍌", "🐟", "🎈", "🔔", "🍉", "🐢", "🏠", "⚽", "🎁", "🌙", "☂️"];
+const SIMILAR = [["🍎", "🍅", "🍒"], ["🐱", "🐯", "🦁"], ["🚗", "🚙", "🚕"], ["🌸", "🌺", "🌼"], ["🐟", "🐠", "🐡"], ["🍋", "🍌", "🌽"]];
+const CHARS = [["日", "目", "曰"], ["大", "太", "犬"], ["未", "末", "朱"], ["己", "已", "巳"], ["人", "入", "八"], ["土", "士", "王"], ["天", "夫", "失"]];
+function gameFind(lv, finish, quit) {
+  const cfg = [{ n: 4, k: 3 }, { n: 5, k: 4 }, { n: 5, k: 5 }, { n: 6, k: 5 }, { n: 6, k: 6 }][lv - 1];
+  const DURATION = 60;
+  let found = 0, wrong = 0, rounds = 0, left = DURATION, timer, isChar = false;
+  const makeRound = () => {
+    let target, pool;
+    if (lv <= 2) { const s = shuffle(EASY); target = s[0]; pool = s.slice(1, 7); }
+    else if (lv === 3) { const g = shuffle(SIMILAR)[0]; target = g[0]; pool = g.slice(1).concat(shuffle(EASY).slice(0, 3)); }
+    else { const g = shuffle(CHARS)[0]; target = shuffle(g)[0]; pool = g.filter(x => x !== target); }
+    isChar = lv >= 4;
+    const cells = Array(cfg.n * cfg.n).fill(null).map((_, i) => i < cfg.k ? target : pool[Math.floor(Math.random() * pool.length)]);
+    return { target, cells: shuffle(cells), remain: cfg.k };
+  };
+  const draw = () => {
+    const r = makeRound(); rounds++;
+    cleanup = null; // 換下一輪時不要停掉總計時器
+    show(`${header("find")}
+      <div class="hud"><span>找到 <b>${found}</b> 個</span><span>⏱ 剩 <b id="tm">${left}</b> 秒</span></div>
+      <div class="bar"><i id="bar" style="width:${100 * left / DURATION}%"></i></div>
+      <div class="card target-box">請找出全部的 <span class="big" style="${isChar ? "font-family:serif" : ""}">${r.target}</span>（共 ${cfg.k} 個）</div>
+      <div class="grid" style="grid-template-columns:repeat(${cfg.n},1fr)">${r.cells.map((v, i) => `<button class="cell" data-i="${i}" style="font-size:${cfg.n >= 6 ? 30 : 36}px;${isChar ? "font-family:serif;font-weight:700" : ""}">${v}</button>`).join("")}</div>`, false);
+    bindQuit(() => { clearInterval(timer); quit(); });
+    cleanup = () => clearInterval(timer);
+    app.querySelectorAll(".cell").forEach(c => c.onclick = () => {
+      if (c.classList.contains("hit")) return;
+      if (r.cells[+c.dataset.i] === r.target) {
+        c.classList.add("hit"); found++; r.remain--; beep(true);
+        if (r.remain === 0) setTimeout(() => { if (left > 0) draw(); }, 350);
+        const h = app.querySelector(".hud b"); if (h) h.textContent = found;
+      } else { wrong++; beep(false); c.classList.add("miss"); setTimeout(() => c.classList.remove("miss"), 300); }
+    });
+  };
+  draw();
+  timer = setInterval(() => {
+    left--; const e = app.querySelector("#tm"); if (e) e.textContent = left;
+    const b = app.querySelector("#bar"); if (b) b.style.width = (100 * left / DURATION) + "%";
+    if (left <= 0) {
+      clearInterval(timer);
+      const expect = cfg.k * 4;
+      const score = clamp(Math.round(100 * (found - wrong * 0.5) / expect), 5, 100);
+      finish({ score, good: score >= 80, detail: `60 秒內找到 ${found} 個，點錯 ${wrong} 次` });
+    }
+  }, 1000);
+  cleanup = () => clearInterval(timer);
+}
+
+/* ---------- 遊戲 4：記憶翻牌 ---------- */
+const MEM_ICONS = ["🍎", "🐶", "🌸", "🚗", "⭐", "🍌", "🐟", "🎈", "🔔", "🍉", "🐢", "🏠", "⚽", "🎁", "🌙", "☂️"];
+function gameMemory(lv, finish, quit) {
+  const [pairs, cols, preview] = [[3, 3, 3000], [4, 4, 3000], [6, 4, 2000], [8, 4, 1500], [10, 4, 0]][lv - 1];
+  const deck = shuffle(shuffle(MEM_ICONS).slice(0, pairs).flatMap(x => [x, x]));
+  let open = [], matched = 0, moves = 0, lock = true;
+  show(`${header("memory")}
+    <div class="hud"><span>配對 <b id="mt">0</b> / ${pairs}</span><span>翻了 <b id="mv">0</b> 次</span></div>
+    <p class="center muted" id="tip">${preview ? "先記住每張牌的位置…" : "翻開兩張一樣的牌"}</p>
+    <div class="grid" style="grid-template-columns:repeat(${cols},1fr)">${deck.map((v, i) => `<button class="cell ${preview ? "" : "card-back"}" data-i="${i}" style="font-size:40px">${preview ? v : ""}</button>`).join("")}</div>`, false);
+  bindQuit(quit);
+  const cells = [...app.querySelectorAll(".cell")];
+  const hideAll = () => { cells.forEach(c => { c.textContent = ""; c.classList.add("card-back"); }); lock = false; const t = app.querySelector("#tip"); if (t) t.textContent = "翻開兩張一樣的牌"; };
+  if (preview) { const to = setTimeout(hideAll, preview); cleanup = () => clearTimeout(to); } else lock = false;
+  cells.forEach(c => c.onclick = () => {
+    if (lock || c.classList.contains("hit") || open.includes(c)) return;
+    c.classList.remove("card-back"); c.textContent = deck[+c.dataset.i]; open.push(c);
+    if (open.length === 2) {
+      moves++; app.querySelector("#mv").textContent = moves;
+      const [a, b] = open;
+      if (deck[+a.dataset.i] === deck[+b.dataset.i]) {
+        a.classList.add("hit"); b.classList.add("hit"); open = []; matched++; beep(true);
+        app.querySelector("#mt").textContent = matched;
+        if (matched === pairs) setTimeout(() => {
+          const score = clamp(Math.round(100 * Math.min(1, (pairs * 1.5) / moves)), 10, 100);
+          finish({ score, good: moves <= pairs * 1.8, detail: `翻了 ${moves} 次完成 ${pairs} 組配對` });
+        }, 500);
+      } else {
+        lock = true;
+        setTimeout(() => { [a, b].forEach(x => { x.textContent = ""; x.classList.add("card-back"); }); open = []; lock = false; }, 900);
+      }
+    }
+  });
+}
+
+/* ---------- 排行榜 ---------- */
+let boardTab = "week";
+async function board() {
+  if (!player) return pickPlayer();
+  show(`<h1>🏆 排行榜</h1><p class="muted center">讀取中…</p>`, true, "board");
+  const { rows, cloud, stale } = await allRecords();
+  const t = today(), ws = weekStart(t), lws = addDays(ws, -7);
+  const games = rows.filter(r => GAMES[r.game]);
+  // 每人每天每遊戲取最高分，避免重複刷分
+  const best = {};
+  games.forEach(r => { const k = `${r.player}|${r.played_on}|${r.game}`; if (!best[k] || best[k].score < r.score) best[k] = r; });
+  const bests = Object.values(best);
+  const names = Array.from(new Set(rows.map(r => r.player).concat(player)));
+  const sumBy = f => { const m = {}; names.forEach(n => m[n] = 0); bests.filter(f).forEach(r => m[r.player] += r.score); return m; };
+  let title = "", unit = "分", data = {}, note = "";
+  const gsel = store.get("board_game", "read");
+  if (boardTab === "week") { title = `本週總分（${zhDate(ws).split("（")[0]} 起，每週一歸零）`; data = sumBy(r => r.played_on >= ws); }
+  else if (boardTab === "game") { title = `本週「${GAMES[gsel].name}」最高分`; names.forEach(n => data[n] = 0); bests.filter(r => r.played_on >= ws && r.game === gsel).forEach(r => data[r.player] = Math.max(data[r.player], r.score)); }
+  else if (boardTab === "total") { title = "累積總分（每天每個遊戲取最高分）"; data = sumBy(() => true); }
+  else if (boardTab === "streak") {
+    title = "打卡天數（完成每日訓練）"; unit = "天";
+    const ck = rows.filter(r => r.game === "checkin");
+    names.forEach(n => data[n] = new Set(ck.filter(r => r.player === n).map(r => r.played_on)).size);
+  } else if (boardTab === "progress") {
+    title = "進步幅度（本週平均 vs 上週平均）"; unit = "分";
+    note = "上週也有玩才能比較；分數會依難度自動調整，等級提高也算進步喔";
+    names.forEach(n => {
+      const avg = (a, b) => { const xs = bests.filter(r => r.player === n && r.played_on >= a && r.played_on < b).map(r => r.score + (r.level - 1) * 10); return xs.length ? xs.reduce((x, y) => x + y, 0) / xs.length : null; };
+      const now = avg(ws, addDays(ws, 7)), prev = avg(lws, ws);
+      data[n] = now != null && prev != null ? Math.round(now - prev) : null;
+    });
+  }
+  const list = Object.entries(data).sort((a, b) => (b[1] ?? -1e9) - (a[1] ?? -1e9));
+  const medal = i => ["🥇", "🥈", "🥉"][i] || `${i + 1}`;
+  const tabs = [["week", "本週"], ["game", "各遊戲"], ["total", "累積"], ["streak", "打卡"], ["progress", "進步"]];
+  // 我的近 7 天
+  const my7 = Array.from({ length: 7 }, (_, i) => addDays(t, i - 6)).map(d => ({ d, s: bests.filter(r => r.player === player && r.played_on === d).reduce((a, r) => a + r.score, 0) }));
+  const mx = Math.max(100, ...my7.map(x => x.s));
+  show(`
+    <h1>🏆 排行榜</h1>
+    ${cloud ? (stale ? `<p class="muted">（目前離線，顯示上次的資料）</p>` : "") : `<p class="muted">目前只顯示這支手機的成績。家人一起比賽要先設定雲端（請家人幫忙）。</p>`}
+    <div class="tabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${boardTab === k ? "on" : ""}">${l}</button>`).join("")}</div>
+    ${boardTab === "game" ? `<div class="tabs">${Object.entries(GAMES).map(([k, g]) => `<button data-gs="${k}" class="${gsel === k ? "on" : ""}">${g.icon} ${g.name}</button>`).join("")}</div>` : ""}
+    <div class="card"><h3>${title}</h3>
+      ${list.map(([n, v], i) => `<div class="rank ${n === player ? "me" : ""}"><span class="no">${medal(i)}</span><span class="nm">${esc(n)}</span><span class="val">${v == null ? "—" : (boardTab === "progress" && v > 0 ? "+" : "") + v + " " + unit}</span></div>`).join("")}
+      ${note ? `<p class="muted">${note}</p>` : ""}</div>
+    <div class="card"><h3>📈 ${esc(player)} 最近 7 天</h3>
+      <div style="display:flex;align-items:flex-end;gap:6px;height:150px">${my7.map(x => `<div style="flex:1;text-align:center"><div style="font-size:15px">${x.s || ""}</div><div style="background:${x.d === t ? "var(--primary)" : "#f2b88d"};height:${Math.round(110 * x.s / mx)}px;border-radius:6px 6px 0 0;min-height:3px"></div><div style="font-size:15px;color:var(--muted)">${+x.d.slice(8)}日</div></div>`).join("")}</div></div>`, true, "board");
+  app.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { boardTab = b.dataset.t; board(); });
+  app.querySelectorAll("[data-gs]").forEach(b => b.onclick = () => { store.set("board_game", b.dataset.gs); board(); });
+}
+
+/* ---------- 設定 ---------- */
+function settings() {
+  const f = store.get("font", 22), rate = store.get("rate", 0.85), lv = levels();
+  show(`
+    <h1>⚙️ 設定</h1>
+    <div class="card"><h3>目前使用者：${esc(player)}</h3><button class="btn secondary small" id="sw">換人</button></div>
+    <div class="card"><h3>字的大小</h3><div class="row"><button class="btn secondary small" data-f="20">小</button><button class="btn secondary small" data-f="22">中</button><button class="btn secondary small" data-f="26">大</button></div><p class="muted">目前：${f >= 26 ? "大" : f >= 22 ? "中" : "小"}</p></div>
+    <div class="card"><h3>朗讀速度</h3><div class="row"><button class="btn secondary small" data-r="0.7">慢</button><button class="btn secondary small" data-r="0.85">普通</button><button class="btn secondary small" data-r="1">快</button></div>
+      <button class="speak" id="test">🔊 試聽</button></div>
+    <div class="card"><h3>遊戲等級</h3>${Object.entries(GAMES).map(([k, g]) => `<p>${g.icon} ${g.name}：第 ${lv[k]} 級</p>`).join("")}<p class="muted">等級會依表現自動調整（1–5 級）</p></div>
+    <p class="muted center">${cloudOn() ? "☁️ 雲端排行榜：已連線" : "📱 成績只存在這支手機"}</p>`, true, "settings");
+  app.querySelector("#sw").onclick = () => { store.set("player", null); player = null; pickPlayer(); };
+  app.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { store.set("font", +b.dataset.f); applyFont(); settings(); });
+  app.querySelectorAll("[data-r]").forEach(b => b.onclick = () => { store.set("rate", +b.dataset.r); speak("您好，這是朗讀速度測試。"); });
+  app.querySelector("#test").onclick = () => speak("您好，今天也一起動動腦吧！");
+}
+
+/* ---------- 啟動 ---------- */
+applyFont();
+if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = () => {};
+if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+flushQueue();
+home();
+})();
