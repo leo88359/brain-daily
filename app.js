@@ -1,6 +1,7 @@
 /* 動動腦．每日一下 — 主程式（純前端，無需建置） */
 (() => {
 "use strict";
+const VERSION = "v5（12/3 22:05）";
 const CFG = window.BRAIN_CONFIG || {};
 const TZ = CFG.TIMEZONE || "Asia/Taipei";
 const app = document.getElementById("app");
@@ -178,7 +179,8 @@ async function pickPlayer() {
       ${emojiPicker("")}
       <p class="center" id="preview" style="font-size:28px;font-weight:700;min-height:44px"></p>
       <p id="warn" class="feedback no"></p>
-      <button class="btn green" id="addn">好了，開始！</button></div>`, false);
+      <button class="btn green" id="addn">好了，開始！</button></div>
+    <p class="muted center">版本 ${VERSION}</p>`, false);
   const name = () => app.querySelector("#newname").value.trim().replace(/\s+/g, "");
   const upd = () => { app.querySelector("#warn").textContent = ""; app.querySelector("#preview").textContent = (pick || name()) ? `${pick || "🙂"} ${name()}` : ""; };
   app.querySelector("#newname").oninput = upd;
@@ -510,7 +512,7 @@ function settings() {
     <div class="card"><h3>朗讀速度</h3><div class="row"><button class="btn secondary small" data-r="0.7">慢</button><button class="btn secondary small" data-r="0.85">普通</button><button class="btn secondary small" data-r="1">快</button></div>
       <button class="speak" id="test">🔊 試聽</button></div>
     <div class="card"><h3>遊戲等級</h3>${Object.entries(GAMES).map(([k, g]) => `<p>${g.icon} ${g.name}：第 ${lv[k]} 級</p>`).join("")}<p class="muted">等級會依表現自動調整（1–5 級）</p></div>
-    <p class="muted center">${cloudOn() ? "☁️ 雲端排行榜：已連線" : "📱 成績只存在這支手機"}</p>`, true, "settings");
+    <p class="muted center">${cloudOn() ? "☁️ 雲端排行榜：已連線" : "📱 成績只存在這支手機"}<br>版本 ${VERSION}</p>`, true, "settings");
   app.querySelector("#ic").onclick = changeIcon;
   app.querySelector("#sw").onclick = () => { store.set("player", null); player = null; pickPlayer(); };
   app.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { store.set("font", +b.dataset.f); applyFont(); settings(); });
@@ -521,7 +523,12 @@ function settings() {
 /* ---------- 啟動 ---------- */
 applyFont();
 if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = () => {};
-if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+if ("serviceWorker" in navigator) {
+  const hadCtrl = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadCtrl && !reloaded) { reloaded = true; location.reload(); } });
+  window.addEventListener("load", () => navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(r => r.update()).catch(() => {}));
+}
 flushQueue();
 home();
 })();
