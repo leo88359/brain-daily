@@ -1,7 +1,7 @@
 /* 動動腦．每日一下 — 主程式（純前端，無需建置） */
 (() => {
 "use strict";
-const VERSION = "v5（12/3 22:05）";
+const VERSION = "v6（12/3 22:08）";
 const CFG = window.BRAIN_CONFIG || {};
 const TZ = CFG.TIMEZONE || "Asia/Taipei";
 const app = document.getElementById("app");
@@ -172,9 +172,9 @@ async function pickPlayer() {
     <h1 class="center">👋 歡迎！</h1>
     ${list.length ? `<p class="center">用過的話，請點您的名字</p>
     ${list.map(([n, ic]) => `<button class="btn secondary name-btn" data-n="${esc(n)}">${ic} ${esc(n)}</button>`).join("")}` : ""}
-    <div class="card"><h3>${list.length ? "第一次來？" : "請問要怎麼稱呼您？"}</h3>
-      <p class="muted">① 輸入您喜歡的稱呼，例如：王伯伯、林阿姨、小美</p>
-      <input id="newname" maxlength="8" placeholder="在這裡輸入稱呼" style="width:100%;font-size:26px;padding:14px;border-radius:12px;border:2px solid var(--line);font-family:inherit">
+    <div class="card"><h3>${list.length ? "第一次來？" : "幫自己取個暱稱吧！"}</h3>
+      <p class="muted">① 取一個您喜歡的暱稱，例如：開心果、早起的小麻雀、泡茶達人、追劇高手、公園一枝花</p>
+      <input id="newname" maxlength="8" placeholder="在這裡輸入暱稱" style="width:100%;font-size:26px;padding:14px;border-radius:12px;border:2px solid var(--line);font-family:inherit">
       <p class="muted" style="margin-top:16px">② 選一個代表您的圖案</p>
       ${emojiPicker("")}
       <p class="center" id="preview" style="font-size:28px;font-weight:700;min-height:44px"></p>
@@ -188,7 +188,7 @@ async function pickPlayer() {
   app.querySelectorAll("[data-n]").forEach(b => b.onclick = () => { player = b.dataset.n; store.set("player", player); setIcon(player, known.get(player)); home(); });
   app.querySelector("#addn").onclick = () => {
     const n = name(), w = app.querySelector("#warn");
-    if (!n) { w.textContent = "請先輸入稱呼喔"; return; }
+    if (!n) { w.textContent = "請先輸入暱稱喔"; return; }
     if (!pick) { w.textContent = "請選一個圖案喔"; return; }
     if (known.has(n) && !confirm(`「${n}」已經有人用了，是您本人嗎？\n按「確定」用這個名字，按「取消」換一個`)) return;
     store.set("extra_players", Array.from(new Set(store.get("extra_players", []).concat(n))));
