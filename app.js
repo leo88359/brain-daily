@@ -1,7 +1,7 @@
 /* 動動腦．每日一下 — 主程式（純前端，無需建置） */
 (() => {
 "use strict";
-const VERSION = "v9（12/3 22:40）";
+const VERSION = "v11（12/3 23:00）";
 const MAX_LV = 30;
 const CFG = window.BRAIN_CONFIG || {};
 const TZ = CFG.TIMEZONE || "Asia/Taipei";
@@ -43,6 +43,7 @@ function speak(text) {
   const vs = speechSynthesis.getVoices();
   const v = vs.find(v => /zh[-_]TW/i.test(v.lang)) || vs.find(v => /^zh/i.test(v.lang));
   if (v) u.voice = v;
+  try { music.duck(true); u.onend = u.onerror = () => music.duck(false); } catch (e) {}
   speechSynthesis.speak(u);
 }
 function stopSpeak() { try { speechSynthesis.cancel(); } catch (e) {} }
@@ -309,24 +310,42 @@ const header = (g, quit) => `<div class="topbar"><button class="back" id="quit">
 const bindQuit = quit => { const q = app.querySelector("#quit"); if (q) q.onclick = () => { if (confirmQuit()) quit(); }; };
 function confirmQuit() { return true; }
 
-/* ---------- 背景音樂（用程式即時合成的輕柔旋律，沒有版權問題） ---------- */
+/* ---------- 背景音樂（程式即時合成的輕快節奏，沒有版權問題） ---------- */
 const music = (() => {
-  let ctx, timer, step = 0, nextT = 0, gain;
-  const SCALE = [261.6, 293.7, 329.6, 392.0, 440.0, 523.3, 587.3, 659.3]; // C 大調五聲音階
-  const BASS = [130.8, 110.0, 174.6, 196.0];
-  let note = 2;
+  let ctx, timer, step = 0, nextT = 0, gain, noiseBuf;
+  const BPM = 132, S16 = 60 / BPM / 4;            // 十六分音符長度
+  // 和弦進行 C → G → Am → F（輕快流行樂常用）
+  const CHORDS = [[261.6, 329.6, 392.0], [196.0, 246.9, 293.7], [220.0, 261.6, 329.6], [174.6, 220.0, 261.6]];
+  const ROOTS = [130.8, 98.0, 110.0, 87.3];
+  const ARP = [0, 1, 2, 1, 0, 2, 1, 2];             // 琶音順序
   function tone(f, t, dur, vol, type) {
     const o = ctx.createOscillator(), g = ctx.createGain();
     o.type = type; o.frequency.value = f;
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.03); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     o.connect(g); g.connect(gain); o.start(t); o.stop(t + dur + 0.05);
   }
+  function kick(t) {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.setValueAtTime(150, t); o.frequency.exponentialRampToValueAtTime(45, t + 0.12);
+    g.gain.setValueAtTime(0.5, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+    o.connect(g); g.connect(gain); o.start(t); o.stop(t + 0.2);
+  }
+  function hat(t, vol) {
+    if (!noiseBuf) { noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 0.05, ctx.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+    const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+    s.buffer = noiseBuf; f.type = "highpass"; f.frequency.value = 7000;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
+    s.connect(f); f.connect(g); g.connect(gain); s.start(t);
+  }
   function tick() {
-    const beat = 60 / 92 / 2; // 每分鐘 92 拍的八分音符
     while (nextT < ctx.currentTime + 0.2) {
-      if (step % 8 === 0) tone(BASS[(step / 8) % 4], nextT, beat * 7, 0.05, "sine");
-      if (Math.random() < 0.8) { note = clamp(note + [-2, -1, 1, 2, 0][Math.floor(Math.random() * 5)], 0, SCALE.length - 1); tone(SCALE[note], nextT, beat * 1.6, 0.045, "triangle"); }
-      nextT += beat; step++;
+      const bar = Math.floor(step / 16) % 4, pos = step % 16, ch = CHORDS[bar];
+      if (pos % 4 === 0) kick(nextT);                                  // 每拍一下大鼓
+      hat(nextT, pos % 2 ? 0.05 : 0.09);                               // 十六分音符踩鈸
+      if (pos % 2 === 0) tone(ROOTS[bar] * (pos % 4 === 2 ? 2 : 1), nextT, S16 * 1.8, 0.16, "square"); // 跳躍的低音
+      if (pos % 2 === 0) tone(ch[ARP[(pos / 2) % 8]] * 2, nextT, S16 * 1.5, 0.07, "square");          // 琶音主旋律
+      if (pos === 0 || pos === 10) tone(ch[2] * 2, nextT, S16 * 3, 0.06, "triangle");                // 點綴
+      nextT += S16; step++;
     }
   }
   return {
@@ -337,10 +356,12 @@ const music = (() => {
         ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
         if (ctx.state === "suspended") ctx.resume();
         if (timer) return;
-        gain = ctx.createGain(); gain.gain.value = 1; gain.connect(ctx.destination);
-        step = 0; nextT = ctx.currentTime + 0.1; timer = setInterval(tick, 60);
+        gain = ctx.createGain(); gain.gain.value = store.get("music_vol", 0.6); gain.connect(ctx.destination);
+        step = 0; nextT = ctx.currentTime + 0.1; timer = setInterval(tick, 50);
       } catch (e) {}
     },
+    // 朗讀時把音樂調小聲，唸完再調回來
+    duck(on) { if (gain && ctx) try { gain.gain.setTargetAtTime(on ? 0.15 : store.get("music_vol", 0.6), ctx.currentTime, 0.15); } catch (e) {} },
     stop() {
       if (timer) { clearInterval(timer); timer = null; }
       if (gain) { try { gain.gain.setTargetAtTime(0, ctx.currentTime, 0.1); const g = gain; setTimeout(() => g.disconnect(), 500); } catch (e) {} gain = null; }
@@ -363,6 +384,9 @@ async function pickClassic() {
 }
 const CLASSIC_LV = 10; // 每日閱讀第 10 級起開始出現古文、詩詞、散文
 
+// 每篇文章都附出處；有網址就附「看原文」連結
+const srcBox = (src, url) => `<div style="margin-top:12px;border-top:2px dashed var(--line);padding-top:10px;font-size:18px;color:var(--muted)">
+  📌 <b>出處</b>：${esc(src)}${url && /^https:\/\//.test(url) ? `<br><a href="${esc(url)}" target="_blank" rel="noopener" style="color:var(--blue);font-weight:700">🔗 看原文</a>` : ""}</div>`;
 /* ---------- 遊戲 1：每日閱讀（時事、好文導讀、古文散文） ---------- */
 async function gameRead(lv, finish, quit, daily, forceKind) {
   // 自由練習且已解鎖古文：先讓使用者選要讀哪一種
@@ -386,14 +410,16 @@ async function gameRead(lv, finish, quit, daily, forceKind) {
     ? `<div class="card"><span class="tag">📜 ${esc(it.kind)}</span>
         <h2>${esc(it.title)}</h2><p class="muted">${esc(it.author)}</p><button class="speak" id="say">🔊 唸給我聽</button>
         <p class="article" style="font-family:'Noto Serif TC','PMingLiU',serif;font-size:1.15em;line-height:2">${esc(it.text)}</p>
-        <div style="background:#fff6e6;border-radius:14px;padding:12px 14px"><b>白話翻譯</b><p style="margin:6px 0 0">${esc(it.plain)}</p></div></div>`
+        <div style="background:#fff6e6;border-radius:14px;padding:12px 14px"><b>白話翻譯</b><p style="margin:6px 0 0">${esc(it.plain)}</p></div>
+        ${srcBox(`${it.author}〈${it.title}〉（公有領域作品，白話翻譯由動動腦整理）`, it.url)}</div>`
     : `<div class="card"><span class="tag">${esc(it.category || "生活")}</span>${it.date ? ` <span class="muted">${zhDate(it.date)}</span>` : ""}
         <h2>${esc(it.title)}</h2><button class="speak" id="say">🔊 唸給我聽</button>
-        <p class="article">${esc(it.body)}</p>${it.source ? `<p class="muted">出處：${esc(it.source)}${it.url && /^https:\/\//.test(it.url) ? `　<a href="${esc(it.url)}" target="_blank" rel="noopener">看原文</a>` : ""}</p>` : ""}</div>`;
+        <p class="article">${esc(it.body)}</p>${srcBox(it.source || "動動腦編輯整理", it.url)}</div>`;
   show(`${header("read")}${articleHTML}
     <p class="center muted">${hideArticle ? "讀完後會把文章收起來，考考您記得多少" : "讀完後回答小問題，文章會留在上面"}</p>
     <button class="btn green" id="ok">我讀完了，開始回答</button>`, false);
   bindQuit(quit);
+  music.start();
   app.querySelector("#say").onclick = () => speak(txt);
   let qi = 0, correct = 0, peek = false;
   const ask = () => {
@@ -616,7 +642,9 @@ function settings() {
     <div class="card"><h3>字的大小</h3><div class="row"><button class="btn secondary small" data-f="20">小</button><button class="btn secondary small" data-f="22">中</button><button class="btn secondary small" data-f="26">大</button></div><p class="muted">目前：${f >= 26 ? "大" : f >= 22 ? "中" : "小"}</p></div>
     <div class="card"><h3>朗讀速度</h3><div class="row"><button class="btn secondary small" data-r="0.7">慢</button><button class="btn secondary small" data-r="0.85">普通</button><button class="btn secondary small" data-r="1">快</button></div>
       <button class="speak" id="test">🔊 試聽</button></div>
-    <div class="card"><h3>🎵 計時遊戲的背景音樂</h3><div class="row"><button class="btn small ${music.on() ? "green" : "secondary"}" data-m="1">開</button><button class="btn small ${music.on() ? "secondary" : "green"}" data-m="0">關</button></div></div>
+    <div class="card"><h3>🎵 遊戲時的背景音樂</h3><div class="row"><button class="btn small ${music.on() ? "green" : "secondary"}" data-m="1">開</button><button class="btn small ${music.on() ? "secondary" : "green"}" data-m="0">關</button></div>
+      <p class="muted">音量</p><div class="row"><button class="btn secondary small" data-v="0.4">小</button><button class="btn secondary small" data-v="0.6">中</button><button class="btn secondary small" data-v="1.4">大</button></div>
+      <button class="speak" id="mtest">▶ 試聽 5 秒</button><p class="muted" style="font-size:16px">聽不到的話，請確認手機沒有開靜音、音量有調大</p></div>
     <div class="card"><h3>遊戲等級</h3>${Object.entries(GAMES).map(([k, g]) => `<p>${g.icon} ${g.name}：第 ${lv[k]} 級</p>`).join("")}<p class="muted">等級會依表現自動調整（1–${MAX_LV} 級）</p></div>
     <p class="muted center">${cloudOn() ? "☁️ 雲端排行榜：已連線" : "📱 成績只存在這支手機"}</p>
     <div class="card" style="text-align:center">
@@ -634,6 +662,9 @@ function settings() {
   app.querySelectorAll("[data-r]").forEach(b => b.onclick = () => { store.set("rate", +b.dataset.r); speak("您好，這是朗讀速度測試。"); });
   app.querySelector("#test").onclick = () => speak("您好，今天也一起動動腦吧！");
   app.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { store.set("music", b.dataset.m === "1"); settings(); });
+  const tryMusic = () => { const was = store.get("music", true); store.set("music", true); music.stop(); music.start(); store.set("music", was); setTimeout(() => music.stop(), 5000); };
+  app.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { store.set("music_vol", +b.dataset.v); tryMusic(); });
+  app.querySelector("#mtest").onclick = tryMusic;
 }
 
 /* ---------- 啟動 ---------- */

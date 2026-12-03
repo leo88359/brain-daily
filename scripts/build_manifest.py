@@ -13,6 +13,8 @@ def valid(p):
     assert j["items"], "no items"
     for it in j["items"]:
         assert it["title"] and it["body"] and it["category"]
+        assert it.get("source"), "missing source（每篇都要有出處）"
+        assert str(it.get("url", "")).startswith("https://"), "missing url（每篇都要附原文網址）"
         assert 2 <= len(it["questions"]) <= 4
         for q in it["questions"]:
             assert len(q["options"]) >= 3 and 0 <= q["answer"] < len(q["options"])
@@ -28,6 +30,12 @@ for p in sorted(NEWS.glob("*.json")):
         valid(p); dates.append(p.stem)
     except Exception as e:
         bad.append(f"{p.name}: {e}")
+# 常備題庫也檢查出處
+try:
+    for it in json.loads((NEWS / "evergreen.json").read_text(encoding="utf-8"))["items"]:
+        assert it.get("source") and str(it.get("url", "")).startswith("https://"), it.get("title")
+except Exception as e:
+    bad.append(f"evergreen.json: missing source/url {e}")
 (NEWS / "manifest.json").write_text(json.dumps({"updated": datetime.datetime.now().isoformat(timespec="minutes"), "dates": dates}, ensure_ascii=False, indent=1), encoding="utf-8")
 print("dates:", dates[0] if dates else "-", "→", dates[-1] if dates else "-", f"({len(dates)} days)")
 if bad:
