@@ -7,6 +7,9 @@ window.BRAIN_CONFIG = {
   SUPABASE_URL: "https://xxjzefmqjbzbvxlmjpzh.supabase.co",
   // 公開金鑰（publishable key），本來就設計給網頁使用；資料表已開啟 RLS，只能新增與讀取
   SUPABASE_ANON_KEY: "sb_publishable_jrDmG4pYgdj9AsOzhObLEQ_6UoM58uv",
+  // 通知：網頁推播的公開金鑰（公開的，可放網頁）；LINE 官方帳號 ID（例如 @123abcde，建立後填入）
+  VAPID_PUBLIC_KEY: "BPpPbOj_dbCAfu1Bi0nYCgCmSjvKZu1WH-C1cfFfa96uUAQTeAS3sBzNvcBaG2XUxSpVh-ABaQ-aAWttop6SZYE",
+  LINE_OA_ID: "",
   AUTHOR: "leo88359",
   GITHUB: "https://github.com/leo88359/brain-daily",
   TIMEZONE: "Asia/Taipei"

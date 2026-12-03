@@ -1,7 +1,7 @@
 /* 動動腦．每日一下 — 主程式（純前端，無需建置） */
 (() => {
 "use strict";
-const VERSION = "v14（12/3 23:25）";
+const VERSION = "v15（12/3 23:40）";
 // 關卡上限會自動擴充：一開始 30 級；任何人（全家任一位、任一遊戲）破到「上限 − 5」級，就自動再加 20 級
 // 30 → 有人到 25 級就變 50 → 有人到 45 級就變 70 …最多 100 級
 const BASE_LV = 30, STEP_LV = 20, TOP_LV = 100;
@@ -225,7 +225,7 @@ async function pickPlayer() {
     if (!pick) { w.textContent = "請選一個圖案喔"; return; }
     if (known.has(n) && !confirm(`「${n}」已經有人用了，是您本人嗎？\n按「確定」用這個名字，按「取消」換一個`)) return;
     store.set("extra_players", Array.from(new Set(store.get("extra_players", []).concat(n))));
-    player = n; store.set("player", player); setIcon(n, pick); home();
+    player = n; store.set("player", player); setIcon(n, pick); touchPlayer(); home();
   };
 }
 function changeIcon() {
@@ -745,6 +745,52 @@ function animateRanks(box, list, prevMap, fmt, medal) {
   if (list.length && rowsEl.get(list[0][0]) && prevMap.get(list[0][0]) && prevMap.get(list[0][0]).i > 0) setTimeout(() => toast(`👑 ${list[0][0]} 登上第一名！`, 2500), 1000);
 }
 
+/* ---------- 通知（網頁推播 + LINE） ---------- */
+const myTZ = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Taipei"; } catch (e) { return "Asia/Taipei"; } };
+const rpc = (fn, args) => fetch(sbBase() + "rpc/" + fn, { method: "POST", headers: sbHeaders(), body: JSON.stringify(args) });
+// 回報暱稱與所在時區，雲端才知道「您那邊的 20:30」是什麼時候
+function touchPlayer() { if (cloudOn() && player) rpc("touch_player", { p_player: player, p_tz: myTZ() }).catch(() => {}); }
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
+const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const inLineApp = () => /Line\//i.test(navigator.userAgent);
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+function b64ToU8(b64) { const p = "=".repeat((4 - b64.length % 4) % 4), s = atob((b64 + p).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(s, c => c.charCodeAt(0)); }
+async function enablePush() {
+  if (!pushSupported()) throw new Error(inLineApp() ? "LINE 裡面的瀏覽器不支援通知，請改用 Chrome 或 Safari 打開" : isIOS() && !isStandalone() ? "iPhone 要先把網站「加入主畫面」，再從主畫面的圖示打開" : "這個瀏覽器不支援通知");
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") throw new Error("通知被拒絕了。可以到手機設定裡，把這個網站的通知打開");
+  const reg = await navigator.serviceWorker.ready;
+  const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(CFG.VAPID_PUBLIC_KEY) });
+  const j = sub.toJSON();
+  const r = await rpc("save_push_sub", { p_player: player, p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth });
+  if (!r.ok) throw new Error("連線失敗，請稍後再試");
+  store.set("push_on", true); touchPlayer();
+}
+async function disablePush() {
+  try { const reg = await navigator.serviceWorker.ready; const sub = await reg.pushManager.getSubscription(); if (sub) { await rpc("remove_push_sub", { p_endpoint: sub.endpoint }); await sub.unsubscribe(); } } catch (e) {}
+  store.set("push_on", false);
+}
+function notifyCard() {
+  const lineId = (CFG.LINE_OA_ID || "").trim();
+  const lineUrl = lineId ? `https://line.me/R/oaMessage/${encodeURIComponent(lineId)}/?${encodeURIComponent("綁定 " + player)}` : "";
+  const pushOn = store.get("push_on", false) && pushSupported() && Notification.permission === "granted";
+  return `<div class="card"><h3>📣 提醒與頒獎通知</h3>
+    <p class="muted">每天晚上 8:30 還沒玩會提醒您；週日晚上 10 點公布本週前三名 🏆（依您所在的時區）</p>
+    <p><b>① LINE 通知</b></p>
+    ${lineUrl ? `<a class="btn green small" href="${lineUrl}" target="_blank" rel="noopener">💬 加 LINE 好友並綁定「${esc(player)}」</a><p class="muted" style="font-size:.75rem">按下後會打開 LINE，直接按「傳送」就完成綁定</p>` : `<p class="muted">（LINE 官方帳號設定中，完成後這裡會出現按鈕）</p>`}
+    <p style="margin-top:14px"><b>② 手機通知</b></p>
+    ${pushOn ? `<p class="feedback ok">✅ 這支手機已開啟通知</p><button class="btn secondary small" id="poff">關閉這支手機的通知</button>`
+      : `<button class="btn small" id="pon">🔔 開啟這支手機的通知</button>
+         ${isIOS() && !isStandalone() ? `<p class="muted" style="font-size:.75rem">iPhone：請先按 Safari 下方的「分享」→「加入主畫面」，再從主畫面的「動動腦」圖示打開，才能開啟通知</p>` : ""}
+         ${inLineApp() ? `<p class="muted" style="font-size:.75rem">您現在是在 LINE 裡面開網頁，這裡不能開通知；請按右上角「⋯」→「用預設瀏覽器開啟」</p>` : ""}`}
+    <p id="pmsg" class="feedback no"></p></div>`;
+}
+function bindNotifyCard() {
+  const on = app.querySelector("#pon"), off = app.querySelector("#poff"), msg = app.querySelector("#pmsg");
+  if (on) on.onclick = async () => { on.disabled = true; on.textContent = "設定中…"; try { await enablePush(); toast("✅ 通知已開啟"); settings(); } catch (e) { msg.textContent = e.message; on.disabled = false; on.textContent = "🔔 開啟這支手機的通知"; } };
+  if (off) off.onclick = async () => { await disablePush(); toast("已關閉通知"); settings(); };
+}
+
 /* ---------- 設定 ---------- */
 function settings() {
   const f = store.get("font", 22), rate = store.get("rate", 0.85), lv = levels();
@@ -754,6 +800,7 @@ function settings() {
     <div class="card"><h3>字的大小</h3><div class="row">${[[18, "小"], [22, "中"], [27, "大"]].map(([v, l]) => `<button class="btn small ${f === v ? "green" : "secondary"}" data-f="${v}">${l}</button>`).join("")}</div><p class="muted">目前：${f >= 27 ? "大" : f >= 22 ? "中" : "小"}</p></div>
     <div class="card"><h3>朗讀速度</h3><div class="row"><button class="btn secondary small" data-r="0.7">慢</button><button class="btn secondary small" data-r="0.85">普通</button><button class="btn secondary small" data-r="1">快</button></div>
       <button class="speak" id="test">🔊 試聽</button></div>
+    ${cloudOn() ? notifyCard() : ""}
     <div class="card"><h3>🎵 背景音樂</h3><p class="muted">一般頁面是輕柔音樂，玩遊戲時換成輕快音樂</p>
       <div class="row"><button class="btn small ${music.on() ? "green" : "secondary"}" data-m="1">開</button><button class="btn small ${music.on() ? "secondary" : "green"}" data-m="0">關</button></div>
       <p class="muted">音量</p><div class="row">${[[0.3, "小"], [0.6, "中"], [1.1, "大"]].map(([v, l]) => `<button class="btn small ${store.get("music_vol", 0.6) === v ? "green" : "secondary"}" data-mv="${v}">${l}</button>`).join("")}</div>
@@ -780,6 +827,7 @@ function settings() {
   app.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => { store.set("music_vol", +b.dataset.mv); music.refresh(); settings(); });
   app.querySelectorAll("[data-s]").forEach(b => b.onclick = () => { store.set("sfx", b.dataset.s === "1"); settings(); });
   app.querySelector("#mcalm").onclick = () => music.preview("calm");
+  bindNotifyCard();
   app.querySelector("#mgame").onclick = () => music.preview("game");
 }
 
@@ -793,7 +841,7 @@ if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(r => r.update()).catch(() => {}));
 }
 flushQueue();
-if (player) updateCap(Math.max(...Object.values(levels())));
+if (player) { updateCap(Math.max(...Object.values(levels()))); touchPlayer(); }
 home();
 const checkBoard = () => allRecords().then(r => { markBoardChanges(r.rows); return r; });
 checkBoard().then(() => { if (!nav.hidden && app.querySelector(".game-tile")) home(); }).catch(() => {});
