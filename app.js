@@ -142,19 +142,28 @@ nav.addEventListener("click", e => { const b = e.target.closest("button"); if (!
 function applyFont() { document.body.style.fontSize = store.get("font", 22) + "px"; }
 
 /* ---------- 選名字 ---------- */
-function pickPlayer() {
+async function pickPlayer() {
   const extra = store.get("extra_players", []);
-  const list = (CFG.PLAYERS || []).concat(extra.map(n => ({ name: n, icon: "🙂" })));
+  const known = new Map();
+  (CFG.PLAYERS || []).forEach(p => known.set(p.name, p.icon || "🙂"));
+  extra.forEach(n => known.has(n) || known.set(n, "🙂"));
+  // 家人已經用過的名字（雲端）也列出來，換手機時直接點自己的名字
+  if (cloudOn()) { try { (await allRecords()).rows.forEach(r => known.has(r.player) || known.set(r.player, "🙂")); } catch (e) {} }
+  const list = [...known.entries()];
   show(`
     <h1 class="center">👋 歡迎！</h1>
-    <p class="center">請點您的名字</p>
-    ${list.map(p => `<button class="btn secondary name-btn" data-n="${esc(p.name)}">${p.icon || "🙂"} ${esc(p.name)}</button>`).join("")}
-    <div class="card"><p class="muted">名單裡沒有您嗎？</p>
-      <input id="newname" maxlength="8" placeholder="輸入稱呼，例如：大舅" style="width:100%;font-size:24px;padding:12px;border-radius:12px;border:2px solid var(--line);font-family:inherit">
-      <button class="btn small green" id="addn">加入</button></div>`, false);
+    ${list.length ? `<p class="center">用過的話，請點您的名字</p>
+    ${list.map(([n, ic]) => `<button class="btn secondary name-btn" data-n="${esc(n)}">${ic} ${esc(n)}</button>`).join("")}` : ""}
+    <div class="card"><h3>${list.length ? "第一次來？" : "請問要怎麼稱呼您？"}</h3>
+      <p class="muted">輸入您喜歡的稱呼，例如：阿嬤、王伯伯、小美</p>
+      <input id="newname" maxlength="8" placeholder="在這裡輸入稱呼" style="width:100%;font-size:26px;padding:14px;border-radius:12px;border:2px solid var(--line);font-family:inherit">
+      <p id="warn" class="feedback no"></p>
+      <button class="btn green" id="addn">好了，開始！</button></div>`, false);
   app.querySelectorAll("[data-n]").forEach(b => b.onclick = () => { player = b.dataset.n; store.set("player", player); home(); });
   app.querySelector("#addn").onclick = () => {
-    const n = app.querySelector("#newname").value.trim(); if (!n) return;
+    const n = app.querySelector("#newname").value.trim().replace(/\s+/g, "");
+    if (!n) { app.querySelector("#warn").textContent = "請先輸入稱呼喔"; return; }
+    if (known.has(n) && !confirm(`「${n}」已經有人用了，是您本人嗎？\n按「確定」用這個名字，按「取消」換一個`)) return;
     store.set("extra_players", Array.from(new Set(extra.concat(n)))); player = n; store.set("player", player); home();
   };
 }

@@ -17,7 +17,7 @@
 
 ## 設定
 編輯 `config.js`：
-- `PLAYERS`：家人名單（名字＋表情符號）
+- `PLAYERS`：預設留空，長輩第一次打開時自己輸入稱呼；用過的名字之後會列出來直接點
 - `SUPABASE_URL`、`SUPABASE_ANON_KEY`：填了才會開啟家人雲端排行榜；沒填就只存在手機裡
   - 建表：到 Supabase → SQL Editor 貼上 `supabase/setup.sql` 執行
 

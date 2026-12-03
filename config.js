@@ -4,10 +4,8 @@
 //    兩個欄位留空時，成績只存在這支手機裡（照樣可以玩）
 window.BRAIN_CONFIG = {
   APP_NAME: "動動腦．每日一下",
-  PLAYERS: [
-    { name: "阿公", icon: "👴" },
-    { name: "阿嬤", icon: "👵" }
-  ],
+  // 留空 = 長輩第一次打開時自己輸入稱呼；也可以預先放名字，例如 { name: "阿嬤", icon: "👵" }
+  PLAYERS: [],
   SUPABASE_URL: "",
   SUPABASE_ANON_KEY: "",
   TIMEZONE: "Asia/Taipei"
