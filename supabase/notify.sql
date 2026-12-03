@@ -53,3 +53,13 @@ returns void language sql security definer set search_path = public as $$
 $$;
 
 grant execute on function public.touch_player(text, text), public.save_push_sub(text, text, text, text), public.remove_push_sub(text) to anon;
+
+-- 雲端程式（Edge Functions）使用的 service_role 需要明確授權
+-- （建專案時若沒勾「自動開放新資料表給 API」，新表預設沒有權限）
+grant usage on schema public to service_role;
+grant select, insert, update, delete on public.player_profiles, public.push_subs, public.line_links, public.notify_log, public.scores to service_role;
+grant select on public.daily_best, public.players to service_role;
+
+-- 每 15 分鐘呼叫一次通知程式（需先啟用 pg_cron、pg_net）
+-- select cron.schedule('brain-daily-notify', '*/15 * * * *',
+--   $$ select net.http_post(url := 'https://xxjzefmqjbzbvxlmjpzh.supabase.co/functions/v1/notify', headers := '{"Content-Type":"application/json"}'::jsonb, body := '{}'::jsonb) $$);
