@@ -128,3 +128,17 @@ p { margin: 8px 0; }
 @keyframes pop { from { transform: scale(.85); } to { transform: scale(1); } }
 .bar { height: 14px; background: var(--line); border-radius: 7px; overflow: hidden; }
 .bar > i { display: block; height: 100%; background: var(--primary); transition: width .3s linear; }
+
+/* 排行榜動畫 */
+.rank { position: relative; background: #fff; border-radius: 12px; will-change: transform; }
+.rank.me { background: #fff6e6; }
+.rank .mv b { font-size: 0.75rem; margin-left: 6px; padding: 1px 6px; border-radius: 8px; animation: pop .4s ease .9s both; }
+.rank .mv .up { color: #fff; background: var(--green); }
+.rank .mv .down { color: #fff; background: var(--red); }
+.rank .mv .new { background: #fff1d6; }
+.rank.rise { animation: glow 1.6s ease .9s; }
+.val.pop { animation: pop .35s ease; }
+@keyframes glow { 0%, 100% { box-shadow: none; } 30% { box-shadow: 0 0 0 4px #f6c44599, 0 6px 16px #f6c44566; } }
+@keyframes slideIn { from { opacity: 0; transform: translateX(-24px); } to { opacity: 1; transform: none; } }
+.nav button.dot .i { position: relative; }
+.nav button.dot .i::after { content: ""; position: absolute; top: 0; right: -6px; width: 12px; height: 12px; border-radius: 50%; background: var(--red); border: 2px solid #fff; animation: pop .4s ease; }

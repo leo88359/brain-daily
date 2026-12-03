@@ -1,7 +1,7 @@
 /* 動動腦．每日一下 — 主程式（純前端，無需建置） */
 (() => {
 "use strict";
-const VERSION = "v13（12/3 23:15）";
+const VERSION = "v14（12/3 23:25）";
 // 關卡上限會自動擴充：一開始 30 級；任何人（全家任一位、任一遊戲）破到「上限 − 5」級，就自動再加 20 級
 // 30 → 有人到 25 級就變 50 → 有人到 45 級就變 70 …最多 100 級
 const BASE_LV = 30, STEP_LV = 20, TOP_LV = 100;
@@ -630,29 +630,25 @@ function gameMemory(lv, finish, quit) {
 
 /* ---------- 排行榜 ---------- */
 let boardTab = "week";
-async function board() {
-  if (!player) return pickPlayer();
-  show(`<h1>🏆 排行榜</h1><p class="muted center">讀取中…</p>`, true, "board");
-  const { rows, cloud, stale } = await allRecords();
+const TABS = [["week", "本週"], ["game", "各遊戲"], ["total", "累積"], ["streak", "打卡"], ["progress", "進步"]];
+// 計算某一個排行榜分頁的名次
+function computeBoard(rows, tab, gsel) {
   const t = today(), ws = weekStart(t), lws = addDays(ws, -7);
-  const games = rows.filter(r => GAMES[r.game]);
-  // 每人每天每遊戲取最高分，避免重複刷分
   const best = {};
-  games.forEach(r => { const k = `${r.player}|${r.played_on}|${r.game}`; if (!best[k] || best[k].score < r.score) best[k] = r; });
+  rows.filter(r => GAMES[r.game]).forEach(r => { const k = `${r.player}|${r.played_on}|${r.game}`; if (!best[k] || best[k].score < r.score) best[k] = r; });
   const bests = Object.values(best);
   const names = Array.from(new Set(rows.map(r => r.player).concat(player)));
   const sumBy = f => { const m = {}; names.forEach(n => m[n] = 0); bests.filter(f).forEach(r => m[r.player] += r.score); return m; };
   let title = "", unit = "分", data = {}, note = "";
-  const gsel = store.get("board_game", "read");
-  if (boardTab === "week") { title = `本週總分（${zhDate(ws).split("（")[0]} 起，每週一歸零）`; data = sumBy(r => r.played_on >= ws); }
-  else if (boardTab === "game") { title = `本週「${GAMES[gsel].name}」最高分`; names.forEach(n => data[n] = 0); bests.filter(r => r.played_on >= ws && r.game === gsel).forEach(r => data[r.player] = Math.max(data[r.player], r.score)); }
-  else if (boardTab === "total") { title = "累積總分（每天每個遊戲取最高分）"; data = sumBy(() => true); }
-  else if (boardTab === "streak") {
+  if (tab === "week") { title = `本週總分（${zhDate(ws).split("（")[0]} 起，每週一歸零）`; data = sumBy(r => r.played_on >= ws); }
+  else if (tab === "game") { title = `本週「${GAMES[gsel].name}」最高分`; names.forEach(n => data[n] = 0); bests.filter(r => r.played_on >= ws && r.game === gsel).forEach(r => data[r.player] = Math.max(data[r.player], r.score)); }
+  else if (tab === "total") { title = "累積總分（每天每個遊戲取最高分）"; data = sumBy(() => true); }
+  else if (tab === "streak") {
     title = "打卡天數（完成每日訓練）"; unit = "天";
     const ck = rows.filter(r => r.game === "checkin");
     names.forEach(n => data[n] = new Set(ck.filter(r => r.player === n).map(r => r.played_on)).size);
-  } else if (boardTab === "progress") {
-    title = "進步幅度（本週平均 vs 上週平均）"; unit = "分";
+  } else if (tab === "progress") {
+    title = "進步幅度（本週平均 vs 上週平均）";
     note = "上週也有玩才能比較；分數會依難度自動調整，等級提高也算進步喔";
     names.forEach(n => {
       const avg = (a, b) => { const xs = bests.filter(r => r.player === n && r.played_on >= a && r.played_on < b).map(r => r.score + (r.level - 1) * 10); return xs.length ? xs.reduce((x, y) => x + y, 0) / xs.length : null; };
@@ -661,23 +657,92 @@ async function board() {
     });
   }
   const list = Object.entries(data).sort((a, b) => (b[1] ?? -1e9) - (a[1] ?? -1e9));
+  return { title, unit, note, list, bests };
+}
+const seenKey = (tab, gsel) => `seen_${player}_${tab}${tab === "game" ? "_" + gsel : ""}`;
+const sameList = (a, b) => !!a && a.length === b.length && a.every((x, i) => x[0] === b[i][0] && x[1] === b[i][1]);
+// 首頁背景檢查：本週排名跟上次看到的不一樣，就在「排行榜」按鈕上加紅點
+function markBoardChanges(rows) {
+  if (!player) return;
+  const { list } = computeBoard(rows, "week", "read");
+  const prev = store.get(seenKey("week"), null);
+  const btn = nav.querySelector('[data-go="board"]');
+  if (btn) btn.classList.toggle("dot", !!prev && !sameList(prev, list));
+}
+
+async function board() {
+  if (!player) return pickPlayer();
+  show(`<h1>🏆 排行榜</h1><p class="muted center">讀取中…</p>`, true, "board");
+  const { rows, cloud, stale } = await allRecords();
+  const t = today();
+  const gsel = store.get("board_game", "read");
+  const { title, unit, note, list, bests } = computeBoard(rows, boardTab, gsel);
+  const key = seenKey(boardTab, gsel);
+  const prev = store.get(key, null);
+  const prevMap = new Map((prev || []).map((x, i) => [x[0], { v: x[1], i }]));
+  const changed = prev && !sameList(prev, list);
+  const fmt = v => v == null ? "—" : (boardTab === "progress" && v > 0 ? "+" : "") + v + " " + unit;
   const medal = i => ["🥇", "🥈", "🥉"][i] || `${i + 1}`;
-  const tabs = [["week", "本週"], ["game", "各遊戲"], ["total", "累積"], ["streak", "打卡"], ["progress", "進步"]];
-  // 我的近 7 天
+  // 先依「上次看到的順序」排好，再用動畫移到新名次
+  const startOrder = changed ? [...list].sort((a, b) => (prevMap.has(a[0]) ? prevMap.get(a[0]).i : 999) - (prevMap.has(b[0]) ? prevMap.get(b[0]).i : 999)) : list;
   const my7 = Array.from({ length: 7 }, (_, i) => addDays(t, i - 6)).map(d => ({ d, s: bests.filter(r => r.player === player && r.played_on === d).reduce((a, r) => a + r.score, 0) }));
   const mx = Math.max(100, ...my7.map(x => x.s));
   show(`
     <h1>🏆 排行榜</h1>
     ${cloud ? (stale ? `<p class="muted">（目前離線，顯示上次的資料）</p>` : "") : `<p class="muted">目前只顯示這支手機的成績。家人一起比賽要先設定雲端（請家人幫忙）。</p>`}
-    <div class="tabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${boardTab === k ? "on" : ""}">${l}</button>`).join("")}</div>
+    <div class="tabs">${TABS.map(([k, l]) => `<button data-t="${k}" class="${boardTab === k ? "on" : ""}">${l}</button>`).join("")}</div>
     ${boardTab === "game" ? `<div class="tabs">${Object.entries(GAMES).map(([k, g]) => `<button data-gs="${k}" class="${gsel === k ? "on" : ""}">${g.icon} ${g.name}</button>`).join("")}</div>` : ""}
     <div class="card"><h3>${title}</h3>
-      ${list.map(([n, v], i) => `<div class="rank ${n === player ? "me" : ""}"><span class="no">${medal(i)}</span><span class="nm">${iconOf(n, rows)} ${esc(n)}</span><span class="val">${v == null ? "—" : (boardTab === "progress" && v > 0 ? "+" : "") + v + " " + unit}</span></div>`).join("")}
+      ${changed ? `<p class="center" id="chg" style="color:var(--primary-dark);font-weight:700">✨ 名次有變化喔！</p>` : ""}
+      <div id="ranks">${startOrder.map(([n, v], i) => {
+        const pv = prevMap.get(n);
+        return `<div class="rank ${n === player ? "me" : ""} ${changed && !pv ? "newbie" : ""}" data-n="${esc(n)}"><span class="no">${medal(i)}</span><span class="nm">${iconOf(n, rows)} ${esc(n)} <span class="mv"></span></span><span class="val">${fmt(changed && pv ? pv.v : v)}</span></div>`;
+      }).join("")}</div>
       ${note ? `<p class="muted">${note}</p>` : ""}</div>
     <div class="card"><h3>📈 ${iconOf(player)} ${esc(player)} 最近 7 天</h3>
-      <div style="display:flex;align-items:flex-end;gap:6px;height:150px">${my7.map(x => `<div style="flex:1;text-align:center"><div style="font-size:15px">${x.s || ""}</div><div style="background:${x.d === t ? "var(--primary)" : "#f2b88d"};height:${Math.round(110 * x.s / mx)}px;border-radius:6px 6px 0 0;min-height:3px"></div><div style="font-size:15px;color:var(--muted)">${+x.d.slice(8)}日</div></div>`).join("")}</div></div>`, true, "board");
+      <div style="display:flex;align-items:flex-end;gap:6px;height:150px">${my7.map(x => `<div style="flex:1;text-align:center"><div style="font-size:15px">${x.s || ""}</div><div class="bar7" style="background:${x.d === t ? "var(--primary)" : "#f2b88d"};height:0;transition:height .8s ease;border-radius:6px 6px 0 0;min-height:3px" data-h="${Math.round(110 * x.s / mx)}"></div><div style="font-size:15px;color:var(--muted)">${+x.d.slice(8)}日</div></div>`).join("")}</div></div>`, true, "board");
   app.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { boardTab = b.dataset.t; board(); });
   app.querySelectorAll("[data-gs]").forEach(b => b.onclick = () => { store.set("board_game", b.dataset.gs); board(); });
+  requestAnimationFrame(() => app.querySelectorAll(".bar7").forEach(b => b.style.height = b.dataset.h + "px"));
+  const box = app.querySelector("#ranks");
+  if (!changed) {
+    // 第一次看或沒有變化：一列一列淡入
+    box.querySelectorAll(".rank").forEach((r, i) => { r.style.animation = `slideIn .45s ease ${i * 0.08}s both`; });
+  } else {
+    setTimeout(() => animateRanks(box, list, prevMap, fmt, medal), 700);
+  }
+  store.set(key, list);
+  if (boardTab === "week") { const btn = nav.querySelector('[data-go="board"]'); if (btn) btn.classList.remove("dot"); }
+}
+// FLIP 動畫：記住舊位置 → 換成新順序 → 從舊位置滑到新位置，分數同時跳動
+function animateRanks(box, list, prevMap, fmt, medal) {
+  if (!box.isConnected) return;
+  const rowsEl = new Map([...box.children].map(el => [el.dataset.n, el]));
+  const before = new Map([...rowsEl].map(([n, el]) => [n, el.getBoundingClientRect().top]));
+  list.forEach(([n]) => box.appendChild(rowsEl.get(n)));
+  list.forEach(([n, v], i) => {
+    const el = rowsEl.get(n), dy = before.get(n) - el.getBoundingClientRect().top, pv = prevMap.get(n);
+    el.style.transition = "none"; el.style.transform = `translateY(${dy}px)`;
+    if (el.classList.contains("newbie")) el.style.opacity = "0";
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      el.style.transition = "transform .9s cubic-bezier(.2,.8,.2,1.1), opacity .6s";
+      el.style.transform = ""; el.style.opacity = "";
+    }));
+    const moved = pv ? pv.i - i : null;
+    const mv = el.querySelector(".mv");
+    if (moved > 0) { mv.innerHTML = `<b class="up">▲${moved}</b>`; el.classList.add("rise"); }
+    else if (moved < 0) mv.innerHTML = `<b class="down">▼${-moved}</b>`;
+    else if (!pv) mv.innerHTML = `<b class="new">🆕</b>`;
+    // 分數數字往新數值跳
+    const from = pv && typeof pv.v === "number" ? pv.v : 0, valEl = el.querySelector(".val");
+    if (typeof v === "number" && from !== v) {
+      const t0 = performance.now();
+      const stepFn = now => { const k = Math.min(1, (now - t0) / 900); valEl.textContent = fmt(Math.round(from + (v - from) * (1 - Math.pow(1 - k, 3)))); if (k < 1) requestAnimationFrame(stepFn); else valEl.classList.add("pop"); };
+      requestAnimationFrame(stepFn);
+    }
+    setTimeout(() => { el.querySelector(".no").textContent = medal(i); }, 500);
+  });
+  if (list.length && rowsEl.get(list[0][0]) && prevMap.get(list[0][0]) && prevMap.get(list[0][0]).i > 0) setTimeout(() => toast(`👑 ${list[0][0]} 登上第一名！`, 2500), 1000);
 }
 
 /* ---------- 設定 ---------- */
@@ -730,5 +795,7 @@ if ("serviceWorker" in navigator) {
 flushQueue();
 if (player) updateCap(Math.max(...Object.values(levels())));
 home();
-if (cloudOn()) allRecords().then(() => { if (!nav.hidden && app.querySelector(".game-tile")) home(); }).catch(() => {});
+const checkBoard = () => allRecords().then(r => { markBoardChanges(r.rows); return r; });
+checkBoard().then(() => { if (!nav.hidden && app.querySelector(".game-tile")) home(); }).catch(() => {});
+setInterval(() => { if (!document.hidden) checkBoard().catch(() => {}); }, 120000); // 每 2 分鐘看看家人有沒有新成績
 })();
