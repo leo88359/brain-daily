@@ -1,7 +1,7 @@
 /* 動動腦．每日一下 — 主程式（純前端，無需建置） */
 (() => {
 "use strict";
-const VERSION = "v7（12/3 22:15）";
+const VERSION = "v8（12/3 22:20）";
 const CFG = window.BRAIN_CONFIG || {};
 const TZ = CFG.TIMEZONE || "Asia/Taipei";
 const app = document.getElementById("app");
@@ -159,7 +159,7 @@ function bindPicker(onPick) {
   });
 }
 
-/* ---------- 選名字（全部由長輩自訂） ---------- */
+/* ---------- 選名字（全部由使用者自訂） ---------- */
 async function pickPlayer() {
   const known = new Map();
   store.get("extra_players", []).forEach(n => known.set(n, iconOf(n)));
