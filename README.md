@@ -21,7 +21,7 @@
 - `SUPABASE_URL`、`SUPABASE_ANON_KEY`：填了才會開啟家人雲端排行榜；沒填就只存在手機裡
   - 建表：到 Supabase → SQL Editor 貼上 `supabase/setup.sql` 執行
 
-## 閱讀題庫（時事新知約 4 成、好文導讀約 3 成／週）
+## 閱讀題庫（每週約 4 篇時事新知＋3 篇好文導讀）
 - 每天一個檔案：`data/news/YYYY-MM-DD.json`，清單在 `manifest.json`
 - `data/news/evergreen.json`：常備題庫，新聞沒更新時也有題目可玩
 - 每週由排程任務自動更新，流程與內容規範見 `scripts/WEEKLY_UPDATE.md`
