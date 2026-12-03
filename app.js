@@ -1,7 +1,8 @@
 /* 動動腦．每日一下 — 主程式（純前端，無需建置） */
 (() => {
 "use strict";
-const VERSION = "v8（12/3 22:20）";
+const VERSION = "v9（12/3 22:40）";
+const MAX_LV = 30;
 const CFG = window.BRAIN_CONFIG || {};
 const TZ = CFG.TIMEZONE || "Asia/Taipei";
 const app = document.getElementById("app");
@@ -56,10 +57,15 @@ const GAMES = {
 const DAILY_ORDER = ["read", "schulte", "find", "memory"];
 let player = store.get("player", null);
 const levels = () => store.get("levels_" + player, { read: 1, schulte: 1, find: 1, memory: 1 });
-function setLevel(g, lv) { const l = levels(); l[g] = clamp(lv, 1, 5); store.set("levels_" + player, l); }
+function setLevel(g, lv) { const l = levels(); l[g] = clamp(lv, 1, MAX_LV); store.set("levels_" + player, l); }
 
 const cloudOn = () => !!(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY);
-const sbHeaders = () => ({ apikey: CFG.SUPABASE_ANON_KEY, Authorization: "Bearer " + CFG.SUPABASE_ANON_KEY, "Content-Type": "application/json" });
+const sbHeaders = () => {
+  const h = { apikey: CFG.SUPABASE_ANON_KEY, "Content-Type": "application/json" };
+  if (/^eyJ/.test(CFG.SUPABASE_ANON_KEY)) h.Authorization = "Bearer " + CFG.SUPABASE_ANON_KEY; // 舊式金鑰才需要
+  return h;
+};
+const sbBase = () => CFG.SUPABASE_URL.replace(/\/$/, "") + "/rest/v1/";
 
 function saveRecord(game, score, level, daily) {
   const rec = { player, icon: iconOf(player), game, score: Math.round(score), level, played_on: today(), daily: !!daily, created_at: new Date().toISOString() };
@@ -73,7 +79,7 @@ async function flushQueue() {
   const q = store.get("queue", []); if (!q.length) return;
   flushing = true;
   try {
-    const r = await fetch(CFG.SUPABASE_URL.replace(/\/$/, "") + "/rest/v1/scores", { method: "POST", headers: { ...sbHeaders(), Prefer: "return=minimal" }, body: JSON.stringify(q) });
+    const r = await fetch(sbBase() + "scores", { method: "POST", headers: { ...sbHeaders(), Prefer: "return=minimal" }, body: JSON.stringify(q) });
     if (r.ok) { const now = store.get("queue", []); store.set("queue", now.slice(q.length)); }
   } catch (e) {} finally { flushing = false; }
 }
@@ -83,10 +89,23 @@ setInterval(flushQueue, 60000);
 async function allRecords() {
   if (cloudOn()) {
     try {
-      const r = await fetch(CFG.SUPABASE_URL.replace(/\/$/, "") + "/rest/v1/scores?select=player,icon,game,score,level,played_on,daily&order=played_on.desc&limit=10000", { headers: sbHeaders() });
-      if (r.ok) { const rows = await r.json(); store.set("cloud_cache", rows); return { rows, cloud: true }; }
+      // 雲端已先「每人每天每遊戲取最高分」，再分頁讀取（每頁 1000 筆），人數再多也讀得完
+      const rows = [];
+      for (let from = 0; from < 200000; from += 1000) {
+        const r = await fetch(sbBase() + "daily_best?select=player,game,score,level,played_on&order=played_on.desc", { headers: { ...sbHeaders(), Range: `${from}-${from + 999}` } });
+        if (!r.ok) throw new Error(r.status);
+        const page = await r.json(); rows.push(...page);
+        if (page.length < 1000) break;
+      }
+      try {
+        const pr = await fetch(sbBase() + "players?select=player,icon", { headers: sbHeaders() });
+        if (pr.ok) { const m = {}; (await pr.json()).forEach(x => m[x.player] = x.icon); store.set("cloud_icons", m); }
+      } catch (e) {}
+      store.set("cloud_cache", rows);
+      // 還沒上傳成功的成績也算進來，讓自己剛玩的分數馬上看得到
+      return { rows: rows.concat(store.get("queue", [])), cloud: true };
     } catch (e) {}
-    return { rows: store.get("cloud_cache", store.get("records", [])), cloud: true, stale: true };
+    return { rows: store.get("cloud_cache", []).concat(store.get("queue", [])), cloud: true, stale: true };
   }
   return { rows: store.get("records", []), cloud: false };
 }
@@ -133,6 +152,7 @@ let cleanup = null;
 function show(html, navOn = true, active = "") {
   if (cleanup) { cleanup(); cleanup = null; }
   stopSpeak();
+  if (navOn) music.stop();
   app.innerHTML = html;
   nav.hidden = !navOn;
   nav.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.go === active));
@@ -148,7 +168,9 @@ const EMOJIS = ["👵", "👴", "🧓", "👩‍🦳", "👨‍🦳", "😊", "�
 function iconOf(n, rows) {
   const m = store.get("icons", {});
   if (m[n]) return m[n];
-  const r = (rows || store.get("cloud_cache", [])).find(r => r.player === n && r.icon);
+  const c = store.get("cloud_icons", {});
+  if (c[n]) return c[n];
+  const r = (rows || []).find(r => r.player === n && r.icon);
   return r ? r.icon : "🙂";
 }
 function setIcon(n, ic) { const m = store.get("icons", {}); m[n] = ic; store.set("icons", m); }
@@ -220,7 +242,7 @@ function home() {
       <button class="btn ${doneAll ? "secondary" : "green"}" id="daily">${doneAll ? "看今天的成績" : ds.idx ? "▶ 繼續今日訓練" : "▶ 開始今日訓練"}</button>
     </div>
     <h2>🎮 自由練習</h2>
-    ${Object.entries(GAMES).map(([k, g]) => `<button class="game-tile" data-g="${k}"><span class="ico">${g.icon}</span><span><div class="t">${g.name}</div><div class="d">${g.desc}</div></span><span class="lv">第 ${lv[k]} 級</span></button>`).join("")}
+    ${Object.entries(GAMES).map(([k, g]) => `<button class="game-tile" data-g="${k}"><span class="ico">${g.icon}</span><span><div class="t">${g.name}</div><div class="d">${g.desc}</div></span><span class="lv">第 ${lv[k]} 級<br><small>/ ${MAX_LV}</small></span></button>`).join("")}
   `, true, "home");
   app.querySelector("#daily").onclick = () => doneAll ? dailySummary() : runDaily();
   app.querySelectorAll("[data-g]").forEach(b => b.onclick = () => runGame(b.dataset.g, false, home));
@@ -263,9 +285,10 @@ function dailySummary(fresh) {
 function runGame(g, daily, next, onResult) {
   const lv = levels()[g];
   const finish = res => {
+    music.stop();
     saveRecord(g, res.score, lv, daily);
     let msg = "";
-    if (res.good && lv < 5) { setLevel(g, lv + 1); msg = "表現很好！下次會稍微難一點 💪"; }
+    if (res.good && lv < MAX_LV) { setLevel(g, lv + 1); msg = "表現很好！下次會稍微難一點 💪"; }
     else if (res.score < 45 && lv > 1) { setLevel(g, lv - 1); msg = "下次會簡單一點，慢慢來 😊"; }
     if (onResult) onResult({ score: res.score });
     const stars = res.score >= 85 ? 3 : res.score >= 60 ? 2 : 1;
@@ -286,17 +309,87 @@ const header = (g, quit) => `<div class="topbar"><button class="back" id="quit">
 const bindQuit = quit => { const q = app.querySelector("#quit"); if (q) q.onclick = () => { if (confirmQuit()) quit(); }; };
 function confirmQuit() { return true; }
 
-/* ---------- 遊戲 1：時事閱讀 ---------- */
-async function gameRead(lv, finish, quit, daily) {
+/* ---------- 背景音樂（用程式即時合成的輕柔旋律，沒有版權問題） ---------- */
+const music = (() => {
+  let ctx, timer, step = 0, nextT = 0, gain;
+  const SCALE = [261.6, 293.7, 329.6, 392.0, 440.0, 523.3, 587.3, 659.3]; // C 大調五聲音階
+  const BASS = [130.8, 110.0, 174.6, 196.0];
+  let note = 2;
+  function tone(f, t, dur, vol, type) {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = type; o.frequency.value = f;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.03); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(gain); o.start(t); o.stop(t + dur + 0.05);
+  }
+  function tick() {
+    const beat = 60 / 92 / 2; // 每分鐘 92 拍的八分音符
+    while (nextT < ctx.currentTime + 0.2) {
+      if (step % 8 === 0) tone(BASS[(step / 8) % 4], nextT, beat * 7, 0.05, "sine");
+      if (Math.random() < 0.8) { note = clamp(note + [-2, -1, 1, 2, 0][Math.floor(Math.random() * 5)], 0, SCALE.length - 1); tone(SCALE[note], nextT, beat * 1.6, 0.045, "triangle"); }
+      nextT += beat; step++;
+    }
+  }
+  return {
+    on: () => store.get("music", true),
+    start() {
+      if (!this.on()) return;
+      try {
+        ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+        if (ctx.state === "suspended") ctx.resume();
+        if (timer) return;
+        gain = ctx.createGain(); gain.gain.value = 1; gain.connect(ctx.destination);
+        step = 0; nextT = ctx.currentTime + 0.1; timer = setInterval(tick, 60);
+      } catch (e) {}
+    },
+    stop() {
+      if (timer) { clearInterval(timer); timer = null; }
+      if (gain) { try { gain.gain.setTargetAtTime(0, ctx.currentTime, 0.1); const g = gain; setTimeout(() => g.disconnect(), 500); } catch (e) {} gain = null; }
+    }
+  };
+})();
+
+/* ---------- 古文散文題庫 ---------- */
+let classicsCache = null;
+async function loadClassics() {
+  if (classicsCache) return classicsCache;
+  try { classicsCache = ((await (await fetch("data/news/classics.json", { cache: "no-cache" })).json()).items || []).map((c, i) => ({ ...c, id: "cl-" + i, classic: true, category: c.kind })); }
+  catch (e) { classicsCache = []; }
+  return classicsCache;
+}
+async function pickClassic() {
+  const all = await loadClassics(); if (!all.length) return null;
+  const done = new Set(store.get("read_done_" + player, []));
+  return shuffle(all.filter(c => !done.has(c.id)))[0] || shuffle(all)[0];
+}
+const CLASSIC_LV = 10; // 每日閱讀第 10 級起開始出現古文、詩詞、散文
+
+/* ---------- 遊戲 1：每日閱讀（時事、好文導讀、古文散文） ---------- */
+async function gameRead(lv, finish, quit, daily, forceKind) {
+  // 自由練習且已解鎖古文：先讓使用者選要讀哪一種
+  if (!daily && !forceKind && lv >= CLASSIC_LV) {
+    show(`${header("read")}<h2 class="center">今天想讀什麼？</h2>
+      <button class="btn" id="k1">📰 時事與好文</button><button class="btn green" id="k2">📜 古文．詩詞．散文</button>`, false);
+    bindQuit(quit);
+    app.querySelector("#k1").onclick = () => gameRead(lv, finish, quit, daily, "news");
+    app.querySelector("#k2").onclick = () => gameRead(lv, finish, quit, daily, "classic");
+    return;
+  }
   show(`<p class="center muted" style="margin-top:30vh">準備文章中…</p>`, false);
-  const it = await pickNews(daily);
+  const dayNo = Math.floor(Date.parse(today() + "T00:00:00Z") / 864e5);
+  const wantClassic = forceKind === "classic" || (daily && lv >= CLASSIC_LV && dayNo % 3 === 0);
+  const it = (wantClassic && await pickClassic()) || await pickNews(daily);
   if (!it) { show(`${header("read")}<div class="card">目前沒有文章，請稍後再試。</div><button class="btn" id="b">回首頁</button>`, false); app.querySelector("#b").onclick = home; return; }
-  const hideArticle = lv >= 3;
-  const qs = (it.questions || []).slice(0, lv >= 4 ? 3 : Math.min(3, Math.max(2, (it.questions || []).length)));
-  const txt = `${it.title}。${it.body}`;
-  const articleHTML = `<div class="card"><span class="tag">${esc(it.category || "生活")}</span>${it.date ? ` <span class="muted">${zhDate(it.date)}</span>` : ""}
-      <h2>${esc(it.title)}</h2><button class="speak" id="say">🔊 唸給我聽</button>
-      <p class="article">${esc(it.body)}</p>${it.source ? `<p class="muted">出處：${esc(it.source)}${it.url && /^https:\/\//.test(it.url) ? `　<a href="${esc(it.url)}" target="_blank" rel="noopener">看原文</a>` : ""}</p>` : ""}</div>`;
+  const hideArticle = lv >= 6;
+  const qs = (it.questions || []).slice(0, 3);
+  const txt = it.classic ? `${it.title}，${it.author}。${it.text}` : `${it.title}。${it.body}`;
+  const articleHTML = it.classic
+    ? `<div class="card"><span class="tag">📜 ${esc(it.kind)}</span>
+        <h2>${esc(it.title)}</h2><p class="muted">${esc(it.author)}</p><button class="speak" id="say">🔊 唸給我聽</button>
+        <p class="article" style="font-family:'Noto Serif TC','PMingLiU',serif;font-size:1.15em;line-height:2">${esc(it.text)}</p>
+        <div style="background:#fff6e6;border-radius:14px;padding:12px 14px"><b>白話翻譯</b><p style="margin:6px 0 0">${esc(it.plain)}</p></div></div>`
+    : `<div class="card"><span class="tag">${esc(it.category || "生活")}</span>${it.date ? ` <span class="muted">${zhDate(it.date)}</span>` : ""}
+        <h2>${esc(it.title)}</h2><button class="speak" id="say">🔊 唸給我聽</button>
+        <p class="article">${esc(it.body)}</p>${it.source ? `<p class="muted">出處：${esc(it.source)}${it.url && /^https:\/\//.test(it.url) ? `　<a href="${esc(it.url)}" target="_blank" rel="noopener">看原文</a>` : ""}</p>` : ""}</div>`;
   show(`${header("read")}${articleHTML}
     <p class="center muted">${hideArticle ? "讀完後會把文章收起來，考考您記得多少" : "讀完後回答小問題，文章會留在上面"}</p>
     <button class="btn green" id="ok">我讀完了，開始回答</button>`, false);
@@ -305,14 +398,14 @@ async function gameRead(lv, finish, quit, daily) {
   let qi = 0, correct = 0, peek = false;
   const ask = () => {
     if (qi >= qs.length) {
-      const done = store.get("read_done_" + player, []); done.push(it.id); store.set("read_done_" + player, done.slice(-200));
+      const done = store.get("read_done_" + player, []); done.push(it.id); store.set("read_done_" + player, done.slice(-300));
       const score = Math.round(100 * correct / qs.length * (peek ? 0.85 : 1));
       return finish({ score, good: correct === qs.length && !peek, detail: `答對 ${correct} / ${qs.length} 題${peek ? "（有回頭看文章）" : ""}` });
     }
     const q = qs[qi];
     const order = shuffle(q.options.map((o, i) => i));
     show(`${header("read")}${hideArticle ? "" : articleHTML}
-      <div class="card"><p class="muted">第 ${qi + 1} / ${qs.length} 題</p><h3>${esc(q.q)}</h3><button class="speak" id="sayq">🔊 唸題目</button>
+      <div class="card" id="qcard"><p class="muted">第 ${qi + 1} / ${qs.length} 題</p><h3>${esc(q.q)}</h3><button class="speak" id="sayq">🔊 唸題目</button>
       ${order.map(i => `<button class="opt" data-i="${i}">${esc(q.options[i])}</button>`).join("")}
       <div id="fb"></div></div>
       ${hideArticle ? `<button class="btn secondary small" id="peek">📖 再看一次文章（分數打 85 折）</button>` : ""}`, false);
@@ -320,7 +413,7 @@ async function gameRead(lv, finish, quit, daily) {
     const say = app.querySelector("#say"); if (say) say.onclick = () => speak(txt);
     app.querySelector("#sayq").onclick = () => speak(q.q + "。" + order.map((i, k) => `第${k + 1}個，${q.options[i]}`).join("。"));
     const pk = app.querySelector("#peek");
-    if (pk) pk.onclick = () => { peek = true; pk.remove(); app.querySelector(".card").insertAdjacentHTML("beforebegin", articleHTML); const s2 = app.querySelector("#say"); if (s2) s2.onclick = () => speak(txt); };
+    if (pk) pk.onclick = () => { peek = true; pk.remove(); app.querySelector("#qcard").insertAdjacentHTML("beforebegin", articleHTML); const s2 = app.querySelector("#say"); if (s2) s2.onclick = () => speak(txt); };
     let answered = false;
     app.querySelectorAll(".opt").forEach(b => b.onclick = () => {
       if (answered) return; answered = true;
@@ -337,9 +430,11 @@ async function gameRead(lv, finish, quit, daily) {
   app.querySelector("#ok").onclick = () => { stopSpeak(); ask(); };
 }
 
-/* ---------- 遊戲 2：數字順序（舒爾特方格） ---------- */
+/* ---------- 遊戲 2：數字順序（舒爾特方格，1–30 級） ---------- */
 function gameSchulte(lv, finish, quit) {
-  const n = [3, 4, 5, 5, 6][lv - 1], total = n * n, greyDone = lv < 4;
+  const n = lv <= 3 ? 3 : lv <= 9 ? 4 : lv <= 17 ? 5 : 6, total = n * n;
+  const greyDone = lv <= 12;           // 13 級起點過的格子不變灰，要靠記憶
+  const perCell = Math.max(1.2, 2.3 - 0.035 * lv);
   const nums = shuffle(Array.from({ length: total }, (_, i) => i + 1));
   let next = 1, wrong = 0, t0 = Date.now(), timer;
   show(`${header("schulte")}
@@ -347,6 +442,7 @@ function gameSchulte(lv, finish, quit) {
     <p class="muted center">從 1 點到 ${total}${greyDone ? "" : "（點過的不會變灰，要記住喔）"}</p>
     <div class="grid" style="grid-template-columns:repeat(${n},1fr)">${nums.map(v => `<button class="cell" data-v="${v}" style="font-size:${n >= 6 ? 26 : n >= 5 ? 30 : 38}px;font-weight:800">${v}</button>`).join("")}</div>`, false);
   bindQuit(quit);
+  music.start();
   timer = setInterval(() => { const e = app.querySelector("#tm"); if (e) e.textContent = Math.floor((Date.now() - t0) / 1000); }, 500);
   cleanup = () => clearInterval(timer);
   app.querySelectorAll(".cell").forEach(c => c.onclick = () => {
@@ -357,7 +453,7 @@ function gameSchulte(lv, finish, quit) {
       const nx = app.querySelector("#nx"); if (nx) nx.textContent = Math.min(next, total);
       if (next > total) {
         clearInterval(timer);
-        const sec = (Date.now() - t0) / 1000, target = total * [2.2, 2.0, 1.9, 2.0, 2.0][lv - 1];
+        const sec = (Date.now() - t0) / 1000, target = total * perCell;
         const score = clamp(Math.round(100 * Math.min(1, target / sec) - wrong * 3), 10, 100);
         finish({ score, good: score >= 80, detail: `花了 ${Math.round(sec)} 秒，點錯 ${wrong} 次` });
       }
@@ -365,31 +461,36 @@ function gameSchulte(lv, finish, quit) {
   });
 }
 
-/* ---------- 遊戲 3：找目標 ---------- */
+/* ---------- 遊戲 3：找目標（1–30 級） ---------- */
 const EASY = ["🍎", "🚗", "🐶", "⭐", "🌸", "🍌", "🐟", "🎈", "🔔", "🍉", "🐢", "🏠", "⚽", "🎁", "🌙", "☂️"];
 const SIMILAR = [["🍎", "🍅", "🍒"], ["🐱", "🐯", "🦁"], ["🚗", "🚙", "🚕"], ["🌸", "🌺", "🌼"], ["🐟", "🐠", "🐡"], ["🍋", "🍌", "🌽"]];
-const CHARS = [["日", "目", "曰"], ["大", "太", "犬"], ["未", "末", "朱"], ["己", "已", "巳"], ["人", "入", "八"], ["土", "士", "王"], ["天", "夫", "失"]];
+const CHARS = [["日", "目", "曰"], ["大", "太", "犬"], ["未", "末", "朱"], ["己", "已", "巳"], ["人", "入", "八"], ["土", "士", "王"], ["天", "夫", "失"], ["戊", "戌", "戍"], ["休", "体", "伏"], ["免", "兔", "勉"]];
 function gameFind(lv, finish, quit) {
-  const cfg = [{ n: 4, k: 3 }, { n: 5, k: 4 }, { n: 5, k: 5 }, { n: 6, k: 5 }, { n: 6, k: 6 }][lv - 1];
+  const n = lv <= 4 ? 4 : lv <= 12 ? 5 : 6;
+  const k = Math.min(n + 2, 3 + Math.floor((lv - 1) / 4));
   const DURATION = 60;
-  let found = 0, wrong = 0, rounds = 0, left = DURATION, timer, isChar = false;
+  const expect = clamp(k * 3, 9, 24);
+  let found = 0, wrong = 0, left = DURATION, timer;
+  const isChar = lv >= 15;
   const makeRound = () => {
     let target, pool;
-    if (lv <= 2) { const s = shuffle(EASY); target = s[0]; pool = s.slice(1, 7); }
-    else if (lv === 3) { const g = shuffle(SIMILAR)[0]; target = g[0]; pool = g.slice(1).concat(shuffle(EASY).slice(0, 3)); }
-    else { const g = shuffle(CHARS)[0]; target = shuffle(g)[0]; pool = g.filter(x => x !== target); }
-    isChar = lv >= 4;
-    const cells = Array(cfg.n * cfg.n).fill(null).map((_, i) => i < cfg.k ? target : pool[Math.floor(Math.random() * pool.length)]);
-    return { target, cells: shuffle(cells), remain: cfg.k };
+    if (lv <= 6) { const s = shuffle(EASY); target = s[0]; pool = s.slice(1, 7); }
+    else if (lv <= 14) { const g = shuffle(SIMILAR)[0]; target = g[0]; pool = g.slice(1).concat(lv <= 10 ? shuffle(EASY).slice(0, 3) : []); }
+    else {
+      const gs = shuffle(CHARS), g = gs[0]; target = shuffle(g)[0];
+      pool = g.filter(x => x !== target).concat(lv >= 23 ? gs[1] : []); // 23 級起混入另一組相似字
+    }
+    const cells = Array(n * n).fill(null).map((_, i) => i < k ? target : pool[Math.floor(Math.random() * pool.length)]);
+    return { target, cells: shuffle(cells), remain: k };
   };
   const draw = () => {
-    const r = makeRound(); rounds++;
+    const r = makeRound();
     cleanup = null; // 換下一輪時不要停掉總計時器
     show(`${header("find")}
       <div class="hud"><span>找到 <b>${found}</b> 個</span><span>⏱ 剩 <b id="tm">${left}</b> 秒</span></div>
       <div class="bar"><i id="bar" style="width:${100 * left / DURATION}%"></i></div>
-      <div class="card target-box">請找出全部的 <span class="big" style="${isChar ? "font-family:serif" : ""}">${r.target}</span>（共 ${cfg.k} 個）</div>
-      <div class="grid" style="grid-template-columns:repeat(${cfg.n},1fr)">${r.cells.map((v, i) => `<button class="cell" data-i="${i}" style="font-size:${cfg.n >= 6 ? 30 : 36}px;${isChar ? "font-family:serif;font-weight:700" : ""}">${v}</button>`).join("")}</div>`, false);
+      <div class="card target-box">請找出全部的 <span class="big" style="${isChar ? "font-family:serif" : ""}">${r.target}</span>（共 ${k} 個）</div>
+      <div class="grid" style="grid-template-columns:repeat(${n},1fr)">${r.cells.map((v, i) => `<button class="cell" data-i="${i}" style="font-size:${n >= 6 ? 30 : 36}px;${isChar ? "font-family:serif;font-weight:700" : ""}">${v}</button>`).join("")}</div>`, false);
     bindQuit(() => { clearInterval(timer); quit(); });
     cleanup = () => clearInterval(timer);
     app.querySelectorAll(".cell").forEach(c => c.onclick = () => {
@@ -402,12 +503,12 @@ function gameFind(lv, finish, quit) {
     });
   };
   draw();
+  music.start();
   timer = setInterval(() => {
     left--; const e = app.querySelector("#tm"); if (e) e.textContent = left;
     const b = app.querySelector("#bar"); if (b) b.style.width = (100 * left / DURATION) + "%";
     if (left <= 0) {
       clearInterval(timer);
-      const expect = cfg.k * 4;
       const score = clamp(Math.round(100 * (found - wrong * 0.5) / expect), 5, 100);
       finish({ score, good: score >= 80, detail: `60 秒內找到 ${found} 個，點錯 ${wrong} 次` });
     }
@@ -415,17 +516,21 @@ function gameFind(lv, finish, quit) {
   cleanup = () => clearInterval(timer);
 }
 
-/* ---------- 遊戲 4：記憶翻牌 ---------- */
-const MEM_ICONS = ["🍎", "🐶", "🌸", "🚗", "⭐", "🍌", "🐟", "🎈", "🔔", "🍉", "🐢", "🏠", "⚽", "🎁", "🌙", "☂️"];
+/* ---------- 遊戲 4：記憶翻牌（1–30 級） ---------- */
+const MEM_ICONS = ["🍎", "🐶", "🌸", "🚗", "⭐", "🍌", "🐟", "🎈", "🔔", "🍉", "🐢", "🏠", "⚽", "🎁", "🌙", "☂️", "🍇", "🐰", "🌻", "🚲", "☕", "🎵", "🍊", "🐼"];
 function gameMemory(lv, finish, quit) {
-  const [pairs, cols, preview] = [[3, 3, 3000], [4, 4, 3000], [6, 4, 2000], [8, 4, 1500], [10, 4, 0]][lv - 1];
+  const pairs = Math.min(18, 3 + Math.floor((lv - 1) * 15 / 29));
+  const cols = pairs <= 3 ? 3 : pairs <= 10 ? 4 : pairs <= 15 ? 5 : 6;
+  const preview = Math.max(0, 3500 - lv * 130);
   const deck = shuffle(shuffle(MEM_ICONS).slice(0, pairs).flatMap(x => [x, x]));
   let open = [], matched = 0, moves = 0, lock = true;
+  const fs = cols >= 6 ? 28 : cols >= 5 ? 32 : 40;
   show(`${header("memory")}
     <div class="hud"><span>配對 <b id="mt">0</b> / ${pairs}</span><span>翻了 <b id="mv">0</b> 次</span></div>
     <p class="center muted" id="tip">${preview ? "先記住每張牌的位置…" : "翻開兩張一樣的牌"}</p>
-    <div class="grid" style="grid-template-columns:repeat(${cols},1fr)">${deck.map((v, i) => `<button class="cell ${preview ? "" : "card-back"}" data-i="${i}" style="font-size:40px">${preview ? v : ""}</button>`).join("")}</div>`, false);
+    <div class="grid" style="grid-template-columns:repeat(${cols},1fr)">${deck.map((v, i) => `<button class="cell ${preview ? "" : "card-back"}" data-i="${i}" style="font-size:${fs}px">${preview ? v : ""}</button>`).join("")}</div>`, false);
   bindQuit(quit);
+  music.start();
   const cells = [...app.querySelectorAll(".cell")];
   const hideAll = () => { cells.forEach(c => { c.textContent = ""; c.classList.add("card-back"); }); lock = false; const t = app.querySelector("#tip"); if (t) t.textContent = "翻開兩張一樣的牌"; };
   if (preview) { const to = setTimeout(hideAll, preview); cleanup = () => clearTimeout(to); } else lock = false;
@@ -511,13 +616,24 @@ function settings() {
     <div class="card"><h3>字的大小</h3><div class="row"><button class="btn secondary small" data-f="20">小</button><button class="btn secondary small" data-f="22">中</button><button class="btn secondary small" data-f="26">大</button></div><p class="muted">目前：${f >= 26 ? "大" : f >= 22 ? "中" : "小"}</p></div>
     <div class="card"><h3>朗讀速度</h3><div class="row"><button class="btn secondary small" data-r="0.7">慢</button><button class="btn secondary small" data-r="0.85">普通</button><button class="btn secondary small" data-r="1">快</button></div>
       <button class="speak" id="test">🔊 試聽</button></div>
-    <div class="card"><h3>遊戲等級</h3>${Object.entries(GAMES).map(([k, g]) => `<p>${g.icon} ${g.name}：第 ${lv[k]} 級</p>`).join("")}<p class="muted">等級會依表現自動調整（1–5 級）</p></div>
-    <p class="muted center">${cloudOn() ? "☁️ 雲端排行榜：已連線" : "📱 成績只存在這支手機"}<br>版本 ${VERSION}</p>`, true, "settings");
+    <div class="card"><h3>🎵 計時遊戲的背景音樂</h3><div class="row"><button class="btn small ${music.on() ? "green" : "secondary"}" data-m="1">開</button><button class="btn small ${music.on() ? "secondary" : "green"}" data-m="0">關</button></div></div>
+    <div class="card"><h3>遊戲等級</h3>${Object.entries(GAMES).map(([k, g]) => `<p>${g.icon} ${g.name}：第 ${lv[k]} 級</p>`).join("")}<p class="muted">等級會依表現自動調整（1–${MAX_LV} 級）</p></div>
+    <p class="muted center">${cloudOn() ? "☁️ 雲端排行榜：已連線" : "📱 成績只存在這支手機"}</p>
+    <div class="card" style="text-align:center">
+      <h3>ℹ️ 關於「動動腦．每日一下」</h3>
+      <p>版本：${VERSION}</p>
+      <p>作者：${esc(CFG.AUTHOR || "leo88359")}</p>
+      <p id="upd" class="muted"></p>
+      ${CFG.GITHUB ? `<a class="btn secondary small" href="${esc(CFG.GITHUB)}" target="_blank" rel="noopener">🐙 到 GitHub 看原始碼</a>` : ""}
+      <p class="muted" style="font-size:16px">古文、詩詞與散文選自公有領域作品；時事與好文導讀皆標註出處</p>
+    </div>`, true, "settings");
+  fetch("data/news/manifest.json", { cache: "no-cache" }).then(r => r.json()).then(m => { const e = app.querySelector("#upd"); if (e && m.dates && m.dates.length) e.textContent = `閱讀題庫已準備到 ${zhDate(m.dates[m.dates.length - 1])}`; }).catch(() => {});
   app.querySelector("#ic").onclick = changeIcon;
   app.querySelector("#sw").onclick = () => { store.set("player", null); player = null; pickPlayer(); };
   app.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { store.set("font", +b.dataset.f); applyFont(); settings(); });
   app.querySelectorAll("[data-r]").forEach(b => b.onclick = () => { store.set("rate", +b.dataset.r); speak("您好，這是朗讀速度測試。"); });
   app.querySelector("#test").onclick = () => speak("您好，今天也一起動動腦吧！");
+  app.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { store.set("music", b.dataset.m === "1"); settings(); });
 }
 
 /* ---------- 啟動 ---------- */

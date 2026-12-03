@@ -4,7 +4,10 @@
 //    兩個欄位留空時，成績只存在這支手機裡（照樣可以玩）
 window.BRAIN_CONFIG = {
   APP_NAME: "動動腦．每日一下",
-  SUPABASE_URL: "",
-  SUPABASE_ANON_KEY: "",
+  SUPABASE_URL: "https://xxjzefmqjbzbvxlmjpzh.supabase.co",
+  // 公開金鑰（publishable key），本來就設計給網頁使用；資料表已開啟 RLS，只能新增與讀取
+  SUPABASE_ANON_KEY: "sb_publishable_jrDmG4pYgdj9AsOzhObLEQ_6UoM58uv",
+  AUTHOR: "leo88359",
+  GITHUB: "https://github.com/leo88359/brain-daily",
   TIMEZONE: "Asia/Taipei"
 };
